@@ -6,7 +6,7 @@
 
   <p>
     <a href="https://muazali51180.github.io/match-wallet/"><img src="https://img.shields.io/badge/Live_App_(iPhone_%26_Web)-Open_Now-C2F542?style=for-the-badge&logo=apple&logoColor=10210A" alt="Open Live App" /></a>
-    <a href="https://github.com/muazali51180/match-wallet/releases/latest/download/MatchWallet.apk"><img src="https://img.shields.io/badge/Download_Android_APK-v1.0.0_(226_KB)-1A9A5C?style=for-the-badge&logo=android&logoColor=white" alt="Download Android APK" /></a>
+    <a href="https://github.com/muazali51180/match-wallet/releases/latest/download/MatchWallet.apk"><img src="https://img.shields.io/badge/Download_Android_APK-v1.0.0_(238_KB)-1A9A5C?style=for-the-badge&logo=android&logoColor=white" alt="Download Android APK" /></a>
     <a href="https://muazali51180.github.io/match-wallet/?showcase=1"><img src="https://img.shields.io/badge/Interactive_Preview-Demo_Mode-3ECF8E?style=for-the-badge&logo=supabase&logoColor=black" alt="Interactive Demo" /></a>
   </p>
 </div>
@@ -19,9 +19,13 @@
 | :---: | :---: | :---: |
 | <img src="./docs/screenshots/01-home-dark.png" alt="Home Dark Mode" width="260" /> | <img src="./docs/screenshots/02-home-light.png" alt="Home Light Mode" width="260" /> | <img src="./docs/screenshots/03-matches.png" alt="Matches Ledger" width="260" /> |
 
-| Squad (Regular & Guest Players) | Paisa (Wallets, Add Money & Kharcha) | Friends (Live Sync, Roles & Owner PIN) |
+| Squad (Regular & Guest Players) | Paisa (Wallets, Add Money & Kharcha) | Team (Supabase Code & Admin Approvals) |
 | :---: | :---: | :---: |
-| <img src="./docs/screenshots/04-squad.png" alt="Squad Players" width="260" /> | <img src="./docs/screenshots/05-paisa.png" alt="Paisa Wallets & Expenses" width="260" /> | <img src="./docs/screenshots/06-friends.png" alt="Friends Sync & Roles" width="260" /> |
+| <img src="./docs/screenshots/04-squad.png" alt="Squad Players" width="260" /> | <img src="./docs/screenshots/05-paisa.png" alt="Paisa Wallets & Expenses" width="260" /> | <img src="./docs/screenshots/06-team.png" alt="Team Hub & Approvals" width="260" /> |
+
+| Real-Time Team Group Chat (`Team Chat`) |
+| :---: |
+| <img src="./docs/screenshots/07-team-chat.png" alt="Real-Time Team Chat" width="260" /> |
 
 ---
 
@@ -37,10 +41,11 @@
   - Strict **Non-Negative Wallet Balance Guard** — expenses, transfers, and edits never let a wallet drop below `Rs. 0`.
 - **Squad Ledger (`Squad`):**
   - Manage Regular and Guest players, edit names/phones/roles anytime, view cumulative paid & pending dues, and settle pending dues across matches in one tap.
-- **Live Cloud Sync, Friend Roles & Security (`Friends`):**
-  - Instant background sync across all teammates' phones via **Supabase Postgres + Realtime**.
-  - Share invite links with **`Viewer (Read Only)`** or **`Cashier (Collect & Kharcha)`** permissions.
-  - Optional **4-Digit Owner PIN Lock** protecting destructive/admin actions (`Team Settings`, `Reset Data`, `Delete Match/Wallet`, `Remove Player`, `Role Changes`).
+- **Multi-Team Admin, Approvals & Real-Time Group Chat (`Team`):**
+  - **Option 1 (`Create Team as Admin`)**: Generates a guaranteed-unique **Supabase Team Code** (`MW-XXXX`) and launches direct **WhatsApp Contact Picker** (`Copy Code` + `WhatsApp Send`).
+  - **Option 2 (`Join Team as Player`)**: Enter strictly **`Team Code + Name`** — data stays locked until **Admin** approves (`View Only` or `Free Hand`), automatically adding the approved member into **`Squad`**.
+  - **Real-Time Deduplicated `Team Chat`**: Instant WebSocket + Postgres-backed group chat inside the `Team` tab with strict client-ID deduplication (zero duplicate messages).
+  - Optional **4-Digit Admin PIN Lock** protecting destructive/admin actions and multi-device Admin login.
 - **Dual Gen Z / Gen Alpha Theme + Offline Ground Support:**
   - Eye-friendly **Warm Graphite Dark Mode** + high-contrast **Crisp Pearl Light Mode**, plus `Lite Motion` toggle and offline **Service Worker** cache for weak ground signals.
 

@@ -130,6 +130,28 @@ public class MainActivity extends Activity {
             }
             return false;
         }
+
+        @JavascriptInterface
+        public boolean openWhatsApp(String text) {
+            if (text == null) return false;
+            try {
+                Uri waUri = Uri.parse("whatsapp://send?text=" + Uri.encode(text));
+                Intent waIntent = new Intent(Intent.ACTION_VIEW, waUri);
+                waIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                context.startActivity(waIntent);
+                return true;
+            } catch (Throwable ignored) {
+            }
+            try {
+                Uri webUri = Uri.parse("https://wa.me/?text=" + Uri.encode(text));
+                Intent webIntent = new Intent(Intent.ACTION_VIEW, webUri);
+                webIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                context.startActivity(webIntent);
+                return true;
+            } catch (Throwable ignored) {
+            }
+            return false;
+        }
     }
 
     private static class LegacyWebViewClient extends WebViewClient {
@@ -145,7 +167,11 @@ public class MainActivity extends Activity {
             if (url.startsWith("file:///android_asset/")) {
                 return false;
             }
-            if (url.startsWith("http://") || url.startsWith("https://")) {
+            if (
+                url.startsWith("http://") ||
+                url.startsWith("https://") ||
+                url.startsWith("whatsapp://")
+            ) {
                 try {
                     Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
                     context.startActivity(intent);
@@ -233,7 +259,11 @@ public class MainActivity extends Activity {
                         return false;
                     }
                     String scheme = uri.getScheme();
-                    if ("http".equals(scheme) || "https".equals(scheme)) {
+                    if (
+                        "http".equals(scheme) ||
+                        "https".equals(scheme) ||
+                        "whatsapp".equals(scheme)
+                    ) {
                         try {
                             Intent intent = new Intent(Intent.ACTION_VIEW, uri);
                             context.startActivity(intent);

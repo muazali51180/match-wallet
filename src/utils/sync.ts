@@ -1,38 +1,53 @@
-import type { FriendInviteRole, TeamState } from '../types/ledger';
+import type { TeamRole, TeamState } from '../types/ledger';
 
 const STORAGE_KEY = 'paisatrack_team_state_v2';
+const DEVICE_ID_KEY = 'match_wallet_device_id_v1';
+const SESSION_KEY = 'match_wallet_session_v2';
 
-export function loadSavedState(): TeamState | null {
+export type SessionMode = 'unset' | 'active' | 'pending' | 'rejected';
+
+export interface TeamSession {
+  mode: SessionMode;
+  teamCode: string;
+  teamName: string;
+  memberName: string;
+  role: TeamRole;
+}
+
+export function getOrCreateDeviceId(): string {
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
+    const existing = window.localStorage.getItem(DEVICE_ID_KEY);
+    if (existing && existing.length >= 8) return existing;
+    const created = `mw-${Date.now().toString(36)}-${Math.random()
+      .toString(36)
+      .slice(2, 10)}`;
+    window.localStorage.setItem(DEVICE_ID_KEY, created);
+    return created;
+  } catch {
+    return `mw-mem-${Math.random().toString(36).slice(2, 10)}`;
+  }
+}
+
+export function loadSavedState(expectedTeamCode?: string): TeamState | null {
+  try {
+    const key = expectedTeamCode
+      ? `${STORAGE_KEY}_${expectedTeamCode.trim().toUpperCase()}`
+      : STORAGE_KEY;
+    const raw =
+      window.localStorage.getItem(key) ||
+      (!expectedTeamCode ? window.localStorage.getItem(STORAGE_KEY) : null);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as TeamState;
     if (!parsed || !Array.isArray(parsed.players) || !Array.isArray(parsed.holders)) {
       return null;
     }
-    const defaultIds = new Set(['h-me-cash', 'h-me-online']);
-    const usedIds = new Set<string>();
-    for (const m of parsed.matches || []) {
-      for (const e of m.entries || []) {
-        if (e.paidToHolderId) usedIds.add(e.paidToHolderId);
-        for (const p of e.payments || []) {
-          if (p.holderId) usedIds.add(p.holderId);
-        }
-      }
+    if (
+      expectedTeamCode &&
+      parsed.teamCode.trim().toUpperCase() !== expectedTeamCode.trim().toUpperCase()
+    ) {
+      return null;
     }
-    for (const exp of parsed.expenses || []) {
-      if (exp.paidFromHolderId) usedIds.add(exp.paidFromHolderId);
-    }
-    for (const tr of parsed.transfers || []) {
-      if (tr.fromHolderId) usedIds.add(tr.fromHolderId);
-      if (tr.toHolderId) usedIds.add(tr.toHolderId);
-    }
-    const filteredHolders = parsed.holders.filter(
-      (h) => !defaultIds.has(h.id) || usedIds.has(h.id)
-    );
-    return filteredHolders.length === parsed.holders.length
-      ? parsed
-      : { ...parsed, holders: filteredHolders };
+    return parsed;
   } catch {
     return null;
   }
@@ -40,30 +55,144 @@ export function loadSavedState(): TeamState | null {
 
 export function persistState(state: TeamState): void {
   try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    const code = state.teamCode.trim().toUpperCase();
+    const json = JSON.stringify(state);
+    window.localStorage.setItem(STORAGE_KEY, json);
+    if (code) {
+      window.localStorage.setItem(`${STORAGE_KEY}_${code}`, json);
+    }
   } catch {
-    // Ignore storage quota errors on very old browsers
+    // Ignore storage quota errors
   }
 }
 
-export interface ParsedInvite {
-  teamCode: string;
-  role: FriendInviteRole;
+export function loadTeamSession(): TeamSession {
+  try {
+    const raw = window.localStorage.getItem(SESSION_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as TeamSession;
+      if (parsed && parsed.mode) {
+        return parsed;
+      }
+    }
+    // Seamless migration for existing team owners (e.g. Bagiwal Cricket Team / BAGIWA-26)
+    const legacy = loadSavedState();
+    if (
+      legacy &&
+      legacy.teamCode &&
+      (legacy.teamName !== 'My Cricket Team' ||
+        legacy.players.length > 0 ||
+        legacy.holders.length > 0 ||
+        legacy.matches.length > 0)
+    ) {
+      const migrated: TeamSession = {
+        mode: 'active',
+        teamCode: legacy.teamCode.trim().toUpperCase(),
+        teamName: legacy.teamName,
+        memberName:
+          legacy.adminName ||
+          (legacy.activeUserName && legacy.activeUserName !== 'Me'
+            ? legacy.activeUserName
+            : 'Admin'),
+        role: legacy.activeUserRole || 'admin',
+      };
+      saveTeamSession(migrated);
+      return migrated;
+    }
+  } catch {
+    // Ignore storage parse error
+  }
+  return {
+    mode: 'unset',
+    teamCode: '',
+    teamName: '',
+    memberName: '',
+    role: 'viewer',
+  };
 }
 
-export function buildInviteLink(
-  teamCode: string,
-  role: FriendInviteRole = 'viewer'
-): string {
+export function saveTeamSession(session: TeamSession): void {
+  try {
+    window.localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function clearTeamSession(): void {
+  saveTeamSession({
+    mode: 'unset',
+    teamCode: '',
+    teamName: '',
+    memberName: '',
+    role: 'viewer',
+  });
+}
+
+export function readPrefilledCodeFromHash(): string | null {
+  try {
+    const hash = window.location.hash || '';
+    if (hash.includes('code=')) {
+      const val = decodeURIComponent(hash.slice(hash.indexOf('code=') + 5))
+        .split('&')[0]
+        .trim()
+        .toUpperCase();
+      return val || null;
+    }
+    if (hash.includes('invite=')) {
+      const raw = decodeURIComponent(hash.slice(hash.indexOf('invite=') + 7))
+        .split('&')[0]
+        .split(':')[0]
+        .trim()
+        .toUpperCase();
+      return raw || null;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function buildPublicJoinUrl(teamCode: string): string {
   const cleanCode = teamCode.trim().toUpperCase();
   const isApkShell =
     window.location.protocol === 'file:' ||
     window.location.hostname === 'appassets.matchwallet.local';
-  if (isApkShell) {
-    return `https://muazali51180.github.io/match-wallet/#invite=${encodeURIComponent(`${cleanCode}:${role}`)}`;
+  const base = isApkShell
+    ? 'https://muazali51180.github.io/match-wallet/'
+    : `${window.location.origin}${window.location.pathname}`;
+  return `${base}#code=${encodeURIComponent(cleanCode)}`;
+}
+
+export function buildWhatsAppInviteText(teamName: string, teamCode: string): string {
+  const cleanCode = teamCode.trim().toUpperCase();
+  const joinUrl = buildPublicJoinUrl(cleanCode);
+  return [
+    `🏏 *${teamName}* — Match Wallet`,
+    `Team Code: *${cleanCode}*`,
+    '',
+    `Join karne ke liye app khol kar "Join Existing Team" mein yeh Team Code aur apna Name enter karein:`,
+    joinUrl,
+  ].join('\n');
+}
+
+export function openWhatsAppContactPicker(teamName: string, teamCode: string): void {
+  const text = buildWhatsAppInviteText(teamName, teamCode);
+  const win = window as Window & {
+    AndroidBridge?: { openWhatsApp?: (val: string) => boolean };
+  };
+  if (win.AndroidBridge && typeof win.AndroidBridge.openWhatsApp === 'function') {
+    try {
+      if (win.AndroidBridge.openWhatsApp(text)) return;
+    } catch {
+      // Fall through to web wa.me link
+    }
   }
-  const base = `${window.location.origin}${window.location.pathname}`;
-  return `${base}#invite=${encodeURIComponent(`${cleanCode}:${role}`)}`;
+  const waUrl = `https://wa.me/?text=${encodeURIComponent(text)}`;
+  const opened = window.open(waUrl, '_blank', 'noopener,noreferrer');
+  if (!opened) {
+    window.location.href = waUrl;
+  }
 }
 
 export async function copyToClipboardSafe(text: string): Promise<boolean> {
@@ -74,7 +203,7 @@ export async function copyToClipboardSafe(text: string): Promise<boolean> {
     try {
       if (win.AndroidBridge.copyText(text)) return true;
     } catch {
-      // Fall through to standard clipboard
+      // Fall through
     }
   }
   if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
@@ -82,7 +211,7 @@ export async function copyToClipboardSafe(text: string): Promise<boolean> {
       await navigator.clipboard.writeText(text);
       return true;
     } catch {
-      // Fall through to textarea fallback
+      // Fall through
     }
   }
   try {
@@ -98,41 +227,5 @@ export async function copyToClipboardSafe(text: string): Promise<boolean> {
     return ok;
   } catch {
     return false;
-  }
-}
-
-export function parseInviteInput(rawInput: string): ParsedInvite | null {
-  const trimmed = rawInput.trim();
-  if (!trimmed) return null;
-
-  let token = trimmed;
-  if (token.includes('#invite=')) {
-    token = decodeURIComponent(token.slice(token.indexOf('#invite=') + 8));
-  }
-
-  if (token.includes(':')) {
-    const [codePart, rolePart] = token.split(':');
-    const cleanCode = (codePart || '').trim().toUpperCase();
-    if (!cleanCode) return null;
-    const role: FriendInviteRole =
-      rolePart?.trim().toLowerCase() === 'cashier' ? 'cashier' : 'viewer';
-    return { teamCode: cleanCode, role };
-  }
-
-  // Plain team code typed directly (e.g. BAGIWA-26) defaults to viewer
-  if (/^[A-Za-z0-9-]{3,24}$/.test(token)) {
-    return { teamCode: token.toUpperCase(), role: 'viewer' };
-  }
-
-  return null;
-}
-
-export function readInviteFromHash(): ParsedInvite | null {
-  try {
-    const hash = window.location.hash;
-    if (!hash || !hash.includes('invite=')) return null;
-    return parseInviteInput(hash);
-  } catch {
-    return null;
   }
 }

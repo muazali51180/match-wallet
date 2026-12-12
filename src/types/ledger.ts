@@ -12,6 +12,7 @@ export type ExpenseCategory =
   | 'other';
 export type TeamRole = 'admin' | 'cashier' | 'viewer';
 export type FriendInviteRole = 'cashier' | 'viewer';
+export type MemberStatus = 'joined' | 'approved' | 'pending' | 'rejected';
 export type ThemeMode = 'balanced' | 'daylight';
 
 export interface Player {
@@ -61,6 +62,7 @@ export interface MatchRecord {
   defaultFee: number;
   entries: MatchPlayerEntry[];
   notes?: string;
+  updatedBy?: string;
   createdAt: string;
 }
 
@@ -74,6 +76,7 @@ export interface ExpenseRecord {
   matchId?: string;
   date: string;
   note?: string;
+  updatedBy?: string;
   createdAt: string;
 }
 
@@ -84,6 +87,7 @@ export interface TransferRecord {
   amount: number;
   note: string;
   date: string;
+  updatedBy?: string;
   createdAt: string;
 }
 
@@ -93,17 +97,31 @@ export interface DepositRecord {
   amount: number;
   note: string;
   date: string;
+  updatedBy?: string;
   createdAt: string;
 }
 
 export interface TeamMember {
   id: string;
+  deviceId?: string;
   name: string;
   tag: string;
   role: TeamRole;
-  status: 'joined' | 'pending';
+  status: MemberStatus;
+  linkedPlayerId?: string;
   avatarColor: string;
   joinedAt: string;
+  requestedAt?: string;
+}
+
+export interface TeamChatMessage {
+  id: string;
+  senderDeviceId: string;
+  senderName: string;
+  senderRole: TeamRole;
+  avatarColor: string;
+  text: string;
+  createdAt: string;
 }
 
 export interface TeamState {
@@ -116,12 +134,17 @@ export interface TeamState {
   liteMotion: boolean;
   activeUserName: string;
   activeUserRole: TeamRole;
+  adminName?: string;
+  adminDeviceId?: string;
+  joinLocked?: boolean;
+  autoAddApprovedToSquad?: boolean;
   players: Player[];
   holders: Holder[];
   matches: MatchRecord[];
   expenses: ExpenseRecord[];
   transfers: TransferRecord[];
   deposits?: DepositRecord[];
+  chatMessages?: TeamChatMessage[];
   ownerPin?: string;
   teamMembers: TeamMember[];
   updatedAt: string;
