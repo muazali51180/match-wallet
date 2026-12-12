@@ -2,15 +2,21 @@ import {
   createClient,
   type RealtimeChannel,
   type SupabaseClient,
+  type User,
 } from '@supabase/supabase-js';
 import { AVATAR_COLORS, createFreshTeamState } from '../data/seedData';
 import type {
+  MemberPermissions,
   MemberStatus,
   TeamChatMessage,
   TeamMember,
   TeamRole,
   TeamState,
 } from '../types/ledger';
+import { hashAdminPin } from './pinCrypto';
+import { isEmptyTeamLedger, normalizeTeamCodeInput } from './teamCode';
+
+export { isEmptyTeamLedger, normalizeTeamCodeInput };
 
 const SUPABASE_URL =
   (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.trim() ||
@@ -33,6 +39,229 @@ const MAX_CHAT_HISTORY = 150;
 let supabaseSingleton: SupabaseClient | null = null;
 let v2SchemaSupported: boolean | null = null;
 const activeRoomChannels = new Map<string, RealtimeChannel>();
+
+function getSupabase(): SupabaseClient {
+  if (!supabaseSingleton) {
+    supabaseSingleton = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+      auth: {
+        persistSession: true,
+        autoRefreshToken: true,
+        detectSessionInUrl: true,
+      },
+      realtime: { params: { eventsPerSecond: 10 } },
+    });
+  }
+  return supabaseSingleton;
+}
+
+/* ============================================================================
+ * SUPABASE AUTHENTICATION (Replaces weak client-only Device ID auth)
+ * ========================================================================== */
+
+export interface AuthSessionUser {
+  id: string;
+  email: string;
+  name?: string;
+}
+
+function mapUserToAuthSession(user: User): AuthSessionUser {
+  const fullName =
+    typeof user.user_metadata?.full_name === 'string'
+      ? user.user_metadata.full_name.trim()
+      : undefined;
+  return {
+    id: user.id,
+    email: user.email || '',
+    name: fullName || undefined,
+  };
+}
+
+export async function getCurrentAuthUser(): Promise<AuthSessionUser | null> {
+  try {
+    const client = getSupabase();
+    const { data } = await client.auth.getUser();
+    if (!data?.user) return null;
+    return mapUserToAuthSession(data.user);
+  } catch {
+    return null;
+  }
+}
+
+export function subscribeAuthChanges(
+  onChange: (user: AuthSessionUser | null) => void
+): () => void {
+  const client = getSupabase();
+  const { data } = client.auth.onAuthStateChange((_event, session) => {
+    const u: User | undefined = session?.user;
+    onChange(u ? mapUserToAuthSession(u) : null);
+  });
+  return () => {
+    data.subscription.unsubscribe();
+  };
+}
+
+export async function signInWithEmailPassword(
+  email: string,
+  password: string
+): Promise<{
+  ok: boolean;
+  user?: AuthSessionUser;
+  needsEmailConfirm?: boolean;
+  error?: string;
+}> {
+  try {
+    const client = getSupabase();
+    const { data, error } = await client.auth.signInWithPassword({
+      email: email.trim(),
+      password,
+    });
+    if (error || !data.user) {
+      const msg = error?.message || 'Sign in failed.';
+      const unconfirmed = msg.toLowerCase().includes('email not confirmed');
+      return {
+        ok: false,
+        needsEmailConfirm: unconfirmed,
+        error: unconfirmed
+          ? 'Email abhi OTP se verify nahi hui — neeche OTP code enter karein.'
+          : msg,
+      };
+    }
+    return {
+      ok: true,
+      user: mapUserToAuthSession(data.user),
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Sign in failed.',
+    };
+  }
+}
+
+export async function signUpWithEmailPassword(
+  email: string,
+  password: string,
+  fullName?: string,
+  phone?: string
+): Promise<{
+  ok: boolean;
+  user?: AuthSessionUser;
+  needsEmailConfirm?: boolean;
+  error?: string;
+}> {
+  try {
+    const client = getSupabase();
+    const cleanName = fullName?.trim();
+    const cleanPhone = phone?.trim();
+    const meta: Record<string, string> = {};
+    if (cleanName) meta.full_name = cleanName;
+    if (cleanPhone) meta.phone = cleanPhone;
+    const { data, error } = await client.auth.signUp({
+      email: email.trim(),
+      password,
+      options: Object.keys(meta).length > 0 ? { data: meta } : undefined,
+    });
+    if (error) {
+      return { ok: false, error: error.message };
+    }
+    if (!data.session && data.user) {
+      return {
+        ok: true,
+        needsEmailConfirm: true,
+        user: mapUserToAuthSession(data.user),
+      };
+    }
+    if (data.user) {
+      return {
+        ok: true,
+        user: mapUserToAuthSession(data.user),
+      };
+    }
+    return { ok: false, error: 'Signup failed.' };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Signup failed.',
+    };
+  }
+}
+
+export async function verifyEmailSignupOtp(
+  email: string,
+  token: string
+): Promise<{ ok: boolean; user?: AuthSessionUser; error?: string }> {
+  try {
+    const client = getSupabase();
+    const cleanEmail = email.trim();
+    const cleanToken = token.trim();
+    if (!cleanEmail || cleanToken.length < 6) {
+      return { ok: false, error: 'Email par aaya hua 6-digit OTP code enter karein.' };
+    }
+    const { data, error } = await client.auth.verifyOtp({
+      email: cleanEmail,
+      token: cleanToken,
+      type: 'signup',
+    });
+    if (error || !data.user) {
+      return {
+        ok: false,
+        error: error?.message || 'OTP invalid ya expire ho gaya hai.',
+      };
+    }
+    return {
+      ok: true,
+      user: mapUserToAuthSession(data.user),
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'OTP verify nahi ho saka.',
+    };
+  }
+}
+
+export async function resendEmailSignupOtp(
+  email: string
+): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const client = getSupabase();
+    const { error } = await client.auth.resend({
+      type: 'signup',
+      email: email.trim(),
+    });
+    if (error) {
+      return { ok: false, error: error.message };
+    }
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'OTP resend nahi ho saka.',
+    };
+  }
+}
+
+export async function signOutAuth(): Promise<void> {
+  try {
+    const client = getSupabase();
+    await client.auth.signOut();
+  } catch {
+    // Ignore sign-out error
+  }
+}
+
+/* ============================================================================
+ * HELPERS: SANITIZED CLOUD PAYLOAD (ZERO forced admin role, ZERO plaintext PIN)
+ * ========================================================================== */
+
+function stripSensitiveClientFields(state: TeamState): Record<string, unknown> {
+  const clone: Record<string, unknown> = { ...state };
+  // Never force activeUserRole or sync plaintext/hash PIN secrets in shared JSON!
+  delete clone.activeUserRole;
+  delete clone.ownerPin;
+  delete clone.ownerPinHash;
+  return clone;
+}
 
 export function mergeUniqueChatMessages(
   existing: TeamChatMessage[] = [],
@@ -58,15 +287,6 @@ export function mergeUniqueChatMessages(
     : sorted;
 }
 
-function getSupabase(): SupabaseClient {
-  if (!supabaseSingleton) {
-    supabaseSingleton = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
-      realtime: { params: { eventsPerSecond: 10 } },
-    });
-  }
-  return supabaseSingleton;
-}
-
 function mapAccessRoleToTeamRole(accessRole: string | undefined): TeamRole {
   if (accessRole === 'admin') return 'admin';
   if (accessRole === 'editor' || accessRole === 'cashier') return 'cashier';
@@ -79,14 +299,15 @@ function mapTeamRoleToAccessRole(role: TeamRole): 'admin' | 'editor' | 'viewer' 
   return 'viewer';
 }
 
-function normalizeMemberStatus(status: MemberStatus | string | undefined): 'approved' | 'pending' | 'rejected' {
+function normalizeMemberStatus(
+  status: MemberStatus | string | undefined
+): 'approved' | 'pending' | 'rejected' {
   if (status === 'pending') return 'pending';
   if (status === 'rejected') return 'rejected';
   return 'approved';
 }
 
 async function generateSupabaseVerifiedTeamCode(client: SupabaseClient): Promise<string> {
-  // Try Postgres server-side generator RPC first (if v2 SQL functions are installed)
   if (v2SchemaSupported !== false) {
     const rpcRes = await client.rpc('generate_unique_team_code');
     if (!rpcRes.error && typeof rpcRes.data === 'string' && rpcRes.data.trim()) {
@@ -98,7 +319,6 @@ async function generateSupabaseVerifiedTeamCode(client: SupabaseClient): Promise
     }
   }
 
-  // Fallback: verify uniqueness directly against public.match_wallet_teams on Supabase
   for (let attempt = 0; attempt < 15; attempt++) {
     let suffix = '';
     for (let i = 0; i < 4; i++) {
@@ -118,20 +338,34 @@ async function generateSupabaseVerifiedTeamCode(client: SupabaseClient): Promise
   return `MW-${Date.now().toString(36).slice(-4).toUpperCase()}`;
 }
 
+/* ============================================================================
+ * TEAM CREATION, AUTHENTICATED JOIN REQUESTS & HASHED PIN VERIFICATION
+ * ========================================================================== */
+
 export async function createTeamInSupabase(params: {
   teamName: string;
   adminName: string;
   defaultMatchFee: number;
   adminPin: string;
   deviceId: string;
+  authUser?: AuthSessionUser | null;
 }): Promise<{ ok: boolean; state?: TeamState; error?: string }> {
   try {
     const client = getSupabase();
+    const effectiveUser = params.authUser ?? (await getCurrentAuthUser());
+    if (!effectiveUser) {
+      return {
+        ok: false,
+        error: 'Pehle Cloud Account (Email & Password) se Sign In karein!',
+      };
+    }
+
     const cleanTeamName = params.teamName.trim() || 'My Cricket Team';
     const cleanAdminName = params.adminName.trim() || 'Admin';
     const cleanPin = params.adminPin.trim();
     const nowIso = new Date().toISOString();
     const today = nowIso.slice(0, 10);
+    const pinHash = cleanPin ? await hashAdminPin(cleanPin) : undefined;
 
     const adminPlayerId = `p-admin-${Date.now().toString(36)}`;
     const baseState: TeamState = {
@@ -141,10 +375,13 @@ export async function createTeamInSupabase(params: {
       activeUserName: cleanAdminName,
       activeUserRole: 'admin',
       adminName: cleanAdminName,
+      adminUserId: effectiveUser.id,
       adminDeviceId: params.deviceId,
-      ownerPin: cleanPin || undefined,
+      hasAdminPin: Boolean(cleanPin),
+      ownerPinHash: pinHash,
       joinLocked: false,
       autoAddApprovedToSquad: true,
+      requireExpenseApproval: false,
       updatedAt: nowIso,
       players: [
         {
@@ -160,10 +397,16 @@ export async function createTeamInSupabase(params: {
       teamMembers: [
         {
           id: `tm-admin-${Date.now().toString(36)}`,
+          userId: effectiveUser.id,
           deviceId: params.deviceId,
           name: cleanAdminName,
           tag: 'Admin',
           role: 'admin',
+          permissions: {
+            collectFees: true,
+            addExpenses: true,
+            managePlayers: true,
+          },
           status: 'approved',
           linkedPlayerId: adminPlayerId,
           avatarColor: AVATAR_COLORS[0],
@@ -172,32 +415,34 @@ export async function createTeamInSupabase(params: {
       ],
     };
 
-    // 1. Try server-side Postgres RPC create_match_wallet_team first
+    const sanitizedPayload = stripSensitiveClientFields(baseState);
+
     if (v2SchemaSupported !== false) {
       const rpc = await client.rpc('create_match_wallet_team', {
         p_team_name: cleanTeamName,
         p_admin_name: cleanAdminName,
-        p_admin_device_id: params.deviceId,
         p_admin_pin: cleanPin,
-        p_payload: baseState,
+        p_payload: sanitizedPayload,
       });
 
       if (!rpc.error && rpc.data && typeof rpc.data === 'object') {
         v2SchemaSupported = true;
         const rpcObj = rpc.data as { ok?: boolean; team_code?: string; error?: string };
         if (rpcObj.ok && rpcObj.team_code) {
-          const finalState: TeamState = {
-            ...baseState,
-            teamCode: rpcObj.team_code.trim().toUpperCase(),
+          return {
+            ok: true,
+            state: {
+              ...baseState,
+              teamCode: rpcObj.team_code.trim().toUpperCase(),
+            },
           };
-          return { ok: true, state: finalState };
         }
+        if (rpcObj.error) return { ok: false, error: rpcObj.error };
       } else if (rpc.error) {
         v2SchemaSupported = false;
       }
     }
 
-    // 2. Direct Supabase table insert with Supabase-verified unique team_code
     const uniqueCode = await generateSupabaseVerifiedTeamCode(client);
     const finalState: TeamState = {
       ...baseState,
@@ -206,13 +451,21 @@ export async function createTeamInSupabase(params: {
 
     const { error } = await client.from(TEAMS_TABLE).insert({
       team_code: uniqueCode,
-      owner_email: OWNER_EMAIL,
+      admin_user_id: effectiveUser.id,
+      owner_email: effectiveUser.email || OWNER_EMAIL,
       team_name: cleanTeamName,
-      payload: finalState,
+      admin_name: cleanAdminName,
+      payload: stripSensitiveClientFields(finalState),
       updated_at: nowIso,
     });
 
     if (error) {
+      if (error.message.toLowerCase().includes('permission denied')) {
+        return {
+          ok: false,
+          error: 'Cloud Account Sign In ya Supabase schema permissions check karein.',
+        };
+      }
       return { ok: false, error: error.message };
     }
 
@@ -238,26 +491,62 @@ export async function submitJoinRequestInSupabase(params: {
   teamCode: string;
   memberName: string;
   deviceId: string;
+  authUser?: AuthSessionUser | null;
 }): Promise<JoinRequestResult> {
   try {
     const client = getSupabase();
-    const cleanCode = params.teamCode.trim().toUpperCase();
+    const effectiveUser = params.authUser ?? (await getCurrentAuthUser());
+    if (!effectiveUser) {
+      return {
+        ok: false,
+        error: 'Pehle Cloud Account (Email & Password) se Sign In karein!',
+      };
+    }
+
+    const cleanCode = normalizeTeamCodeInput(params.teamCode);
     const cleanName = params.memberName.trim();
 
     if (!cleanCode || !cleanName) {
       return { ok: false, error: 'Team Code aur Name dono enter karein.' };
     }
 
-    // Fetch current team row scoped strictly by team_code
+    if (v2SchemaSupported !== false) {
+      const rpcJoin = await client.rpc('submit_team_join_request', {
+        p_team_code: cleanCode,
+        p_member_name: cleanName,
+      });
+      if (!rpcJoin.error && rpcJoin.data && typeof rpcJoin.data === 'object') {
+        v2SchemaSupported = true;
+        const r = rpcJoin.data as {
+          ok?: boolean;
+          team_code?: string;
+          team_name?: string;
+          status?: 'pending' | 'approved' | 'rejected';
+          access_role?: string;
+          error?: string;
+        };
+        if (!r.ok) return { ok: false, error: r.error || 'Join failed.' };
+        return {
+          ok: true,
+          teamCode: r.team_code,
+          teamName: r.team_name,
+          status: r.status || 'pending',
+          role: mapAccessRoleToTeamRole(r.access_role),
+        };
+      }
+      if (rpcJoin.error) {
+        v2SchemaSupported = false;
+      }
+    }
+
+    // Legacy fallback when v3 SQL hasn't been executed yet
     const { data: teamRow, error: teamErr } = await client
       .from(TEAMS_TABLE)
       .select('team_code, team_name, payload, updated_at')
       .eq('team_code', cleanCode)
       .maybeSingle();
 
-    if (teamErr) {
-      return { ok: false, error: teamErr.message };
-    }
+    if (teamErr) return { ok: false, error: teamErr.message };
     if (!teamRow || !teamRow.payload) {
       return { ok: false, error: 'Invalid Team Code — yeh team mojood nahi.' };
     }
@@ -267,52 +556,22 @@ export async function submitJoinRequestInSupabase(params: {
       ? [...remotePayload.teamMembers]
       : [];
 
-    // Check if this device is already registered in this team
-    const existingIdx = members.findIndex((m) => m.deviceId === params.deviceId);
-    if (existingIdx >= 0) {
-      const existing = members[existingIdx];
-      const normStatus = normalizeMemberStatus(existing.status);
-      if (normStatus === 'approved') {
-        if (existing.name !== cleanName) {
-          members[existingIdx] = { ...existing, name: cleanName };
-          const nextStamp = new Date().toISOString();
-          await client
-            .from(TEAMS_TABLE)
-            .update({
-              payload: { ...remotePayload, teamMembers: members, updatedAt: nextStamp },
-              updated_at: nextStamp,
-            })
-            .eq('team_code', cleanCode);
-        }
-        return {
-          ok: true,
-          teamCode: cleanCode,
-          teamName: remotePayload.teamName || teamRow.team_name,
-          status: 'approved',
-          role: existing.role,
-        };
-      }
-    }
+    const existingIdx = members.findIndex(
+      (m) => m.userId === effectiveUser.id || m.deviceId === params.deviceId
+    );
 
-    if (remotePayload.joinLocked) {
+    if (existingIdx >= 0 && normalizeMemberStatus(members[existingIdx].status) === 'approved') {
       return {
-        ok: false,
-        error: 'Admin ne nayi join requests filhal band ki hui hain.',
+        ok: true,
+        teamCode: cleanCode,
+        teamName: remotePayload.teamName || teamRow.team_name,
+        status: 'approved',
+        role: members[existingIdx].role,
       };
     }
 
-    // Best-effort RPC sync if match_wallet_members table is active
-    if (v2SchemaSupported !== false) {
-      const rpcJoin = await client.rpc('submit_team_join_request', {
-        p_team_code: cleanCode,
-        p_device_id: params.deviceId,
-        p_member_name: cleanName,
-      });
-      if (rpcJoin.error) {
-        v2SchemaSupported = false;
-      } else {
-        v2SchemaSupported = true;
-      }
+    if (remotePayload.joinLocked) {
+      return { ok: false, error: 'Admin ne nayi join requests filhal lock ki hui hain.' };
     }
 
     const nowIso = new Date().toISOString();
@@ -322,17 +581,21 @@ export async function submitJoinRequestInSupabase(params: {
       existingIdx >= 0
         ? {
             ...members[existingIdx],
+            userId: params.authUser?.id,
             name: cleanName,
             role: 'viewer',
+            permissions: { collectFees: false, addExpenses: false, managePlayers: false },
             status: 'pending',
             requestedAt: nowIso,
           }
         : {
             id: `tm-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+            userId: params.authUser?.id,
             deviceId: params.deviceId,
             name: cleanName,
             tag: 'Player',
             role: 'viewer',
+            permissions: { collectFees: false, addExpenses: false, managePlayers: false },
             status: 'pending',
             avatarColor: color,
             joinedAt: nowIso.slice(0, 10),
@@ -354,16 +617,13 @@ export async function submitJoinRequestInSupabase(params: {
     const { error: updErr } = await client
       .from(TEAMS_TABLE)
       .update({
-        payload: updatedPayload,
+        payload: stripSensitiveClientFields(updatedPayload),
         updated_at: nowIso,
       })
       .eq('team_code', cleanCode);
 
-    if (updErr) {
-      return { ok: false, error: updErr.message };
-    }
+    if (updErr) return { ok: false, error: updErr.message };
 
-    // Notice: NEVER return remotePayload financial data to a pending user!
     return {
       ok: true,
       teamCode: cleanCode,
@@ -379,85 +639,87 @@ export async function submitJoinRequestInSupabase(params: {
   }
 }
 
+export async function setAdminPinInSupabase(
+  teamCode: string,
+  newPin: string | undefined
+): Promise<{ ok: boolean; error?: string }> {
+  const client = getSupabase();
+  if (v2SchemaSupported === false) return { ok: true };
+  try {
+    const rpc = await client.rpc('set_team_admin_pin', {
+      p_team_code: normalizeTeamCodeInput(teamCode),
+      p_new_pin: newPin || '',
+    });
+    if (rpc.error) {
+      v2SchemaSupported = false;
+      return { ok: true };
+    }
+    const res = rpc.data as { ok?: boolean; error?: string } | null;
+    if (res && res.ok === false) {
+      return { ok: false, error: res.error || 'Could not update PIN' };
+    }
+    return { ok: true };
+  } catch {
+    return { ok: true };
+  }
+}
+
 export async function verifyAdminPinInSupabase(params: {
   teamCode: string;
   pin: string;
   deviceId: string;
   adminName?: string;
-}): Promise<{ ok: boolean; teamCode?: string; teamName?: string; adminName?: string; error?: string }> {
+  authUser?: AuthSessionUser | null;
+}): Promise<{
+  ok: boolean;
+  teamCode?: string;
+  teamName?: string;
+  adminName?: string;
+  error?: string;
+}> {
   try {
     const client = getSupabase();
-    const cleanCode = params.teamCode.trim().toUpperCase();
+    const effectiveUser = params.authUser ?? (await getCurrentAuthUser());
+    if (!effectiveUser) {
+      return {
+        ok: false,
+        error: 'Pehle Cloud Account (Email & Password) se Sign In karein!',
+      };
+    }
+    const cleanCode = normalizeTeamCodeInput(params.teamCode);
     const cleanPin = params.pin.trim();
 
-    const { data, error } = await client
-      .from(TEAMS_TABLE)
-      .select('team_code, team_name, payload')
-      .eq('team_code', cleanCode)
-      .maybeSingle();
-
-    if (error) return { ok: false, error: error.message };
-    if (!data?.payload) return { ok: false, error: 'Team nahi mili.' };
-
-    const remote = data.payload as TeamState;
-    if (!remote.ownerPin || remote.ownerPin !== cleanPin) {
-      return { ok: false, error: 'Ghalat 4-Digit Admin PIN.' };
-    }
-
-    const resolvedName =
-      params.adminName?.trim() || remote.adminName || remote.activeUserName || 'Admin';
-
-    // Best-effort RPC sync if installed
     if (v2SchemaSupported !== false) {
       const rpcPin = await client.rpc('verify_team_admin_pin', {
         p_team_code: cleanCode,
         p_pin: cleanPin,
-        p_device_id: params.deviceId,
-        p_admin_name: resolvedName,
+        p_admin_name: params.adminName?.trim() || 'Admin',
       });
+      if (!rpcPin.error && rpcPin.data && typeof rpcPin.data === 'object') {
+        v2SchemaSupported = true;
+        const r = rpcPin.data as {
+          ok?: boolean;
+          team_code?: string;
+          team_name?: string;
+          admin_name?: string;
+          error?: string;
+        };
+        if (!r.ok) return { ok: false, error: r.error || 'Invalid Admin PIN.' };
+        return {
+          ok: true,
+          teamCode: r.team_code || cleanCode,
+          teamName: r.team_name,
+          adminName: r.admin_name || params.adminName || 'Admin',
+        };
+      }
       if (rpcPin.error) {
         v2SchemaSupported = false;
-      } else {
-        v2SchemaSupported = true;
       }
     }
 
-    const nowIso = new Date().toISOString();
-    const members = [...(remote.teamMembers || [])];
-    const idx = members.findIndex((m) => m.deviceId === params.deviceId);
-    if (idx >= 0) {
-      members[idx] = {
-        ...members[idx],
-        name: resolvedName,
-        role: 'admin',
-        status: 'approved',
-      };
-    } else {
-      members.unshift({
-        id: `tm-admin-${Date.now().toString(36)}`,
-        deviceId: params.deviceId,
-        name: resolvedName,
-        tag: 'Admin',
-        role: 'admin',
-        status: 'approved',
-        avatarColor: AVATAR_COLORS[0],
-        joinedAt: nowIso.slice(0, 10),
-      });
-    }
-
-    await client
-      .from(TEAMS_TABLE)
-      .update({
-        payload: { ...remote, teamMembers: members, updatedAt: nowIso },
-        updated_at: nowIso,
-      })
-      .eq('team_code', cleanCode);
-
     return {
-      ok: true,
-      teamCode: cleanCode,
-      teamName: remote.teamName || data.team_name,
-      adminName: resolvedName,
+      ok: false,
+      error: 'Server-side Admin PIN verification ke liye Supabase SQL migration + Sign In zaroori hai.',
     };
   } catch (err) {
     return {
@@ -469,7 +731,8 @@ export async function verifyAdminPinInSupabase(params: {
 
 export async function checkMyMembershipStatus(
   teamCode: string,
-  deviceId: string
+  deviceId: string,
+  authUserId?: string
 ): Promise<{
   status: 'approved' | 'pending' | 'rejected' | 'removed';
   role: TeamRole;
@@ -477,7 +740,27 @@ export async function checkMyMembershipStatus(
   teamName?: string;
 }> {
   const client = getSupabase();
-  const cleanCode = teamCode.trim().toUpperCase();
+  const cleanCode = normalizeTeamCodeInput(teamCode);
+
+  if (authUserId && v2SchemaSupported !== false) {
+    const { data: memRow, error: memErr } = await client
+      .from(MEMBERS_TABLE)
+      .select('member_name, access_role, status')
+      .eq('team_code', cleanCode)
+      .eq('user_id', authUserId)
+      .maybeSingle();
+
+    if (!memErr && memRow) {
+      v2SchemaSupported = true;
+      const r = memRow as { member_name: string; access_role: string; status: string };
+      return {
+        status: normalizeMemberStatus(r.status),
+        role: mapAccessRoleToTeamRole(r.access_role),
+        memberName: r.member_name,
+      };
+    }
+    if (memErr) v2SchemaSupported = false;
+  }
 
   const { data } = await client
     .from(TEAMS_TABLE)
@@ -490,7 +773,10 @@ export async function checkMyMembershipStatus(
   }
 
   const remote = data.payload as TeamState;
-  if (remote.adminDeviceId && remote.adminDeviceId === deviceId) {
+  if (
+    (authUserId && remote.adminUserId === authUserId) ||
+    (remote.adminDeviceId && remote.adminDeviceId === deviceId)
+  ) {
     return {
       status: 'approved',
       role: 'admin',
@@ -499,7 +785,9 @@ export async function checkMyMembershipStatus(
     };
   }
 
-  const found = (remote.teamMembers || []).find((m) => m.deviceId === deviceId);
+  const found = (remote.teamMembers || []).find(
+    (m) => (authUserId && m.userId === authUserId) || m.deviceId === deviceId
+  );
   if (!found) {
     return {
       status: 'removed',
@@ -518,62 +806,114 @@ export async function checkMyMembershipStatus(
 
 export async function syncMemberDecisionToTable(params: {
   teamCode: string;
-  deviceId?: string;
+  userId?: string;
   role: TeamRole;
+  permissions?: MemberPermissions;
   status: 'approved' | 'pending' | 'rejected' | 'removed';
   linkedPlayerId?: string;
 }): Promise<void> {
-  if (!params.deviceId || v2SchemaSupported === false) return;
+  if (!params.userId || v2SchemaSupported === false) return;
   try {
     const client = getSupabase();
-    const cleanCode = params.teamCode.trim().toUpperCase();
+    const cleanCode = normalizeTeamCodeInput(params.teamCode);
     if (params.status === 'removed') {
       await client
         .from(MEMBERS_TABLE)
         .delete()
         .eq('team_code', cleanCode)
-        .eq('device_id', params.deviceId);
+        .eq('user_id', params.userId);
       return;
     }
     await client
       .from(MEMBERS_TABLE)
       .update({
         access_role: mapTeamRoleToAccessRole(params.role),
+        permissions: params.permissions,
         status: params.status,
         linked_player_id: params.linkedPlayerId || null,
         updated_at: new Date().toISOString(),
       })
       .eq('team_code', cleanCode)
-      .eq('device_id', params.deviceId);
+      .eq('user_id', params.userId);
   } catch {
-    // Optional secondary table sync
+    // Optional secondary sync
   }
 }
 
 export async function pushTeamToSupabase(
-  state: TeamState
-): Promise<{ ok: boolean; error?: string }> {
+  state: TeamState,
+  opts?: { expectedUpdatedAt?: string; allowEmpty?: boolean }
+): Promise<{
+  ok: boolean;
+  conflict?: boolean;
+  remoteState?: TeamState;
+  error?: string;
+}> {
   try {
     const client = getSupabase();
-    const cleanCode = state.teamCode.trim().toUpperCase();
+    const cleanCode = normalizeTeamCodeInput(state.teamCode);
     if (!cleanCode) return { ok: false, error: 'Missing team code' };
 
-    const canonicalPayload: TeamState = {
+    const checkEmptyGuard = !opts?.allowEmpty && isEmptyTeamLedger(state);
+    const checkConcurrencyGuard = Boolean(opts?.expectedUpdatedAt);
+
+    if (checkEmptyGuard || checkConcurrencyGuard) {
+      const { data: remoteRow, error: checkErr } = await client
+        .from(TEAMS_TABLE)
+        .select('payload, updated_at')
+        .eq('team_code', cleanCode)
+        .maybeSingle();
+
+      if (checkErr) return { ok: false, error: checkErr.message };
+
+      if (remoteRow?.payload) {
+        const remotePayload = remoteRow.payload as TeamState;
+        if (checkEmptyGuard && !isEmptyTeamLedger(remotePayload)) {
+          const fresh = await pullTeamFromSupabase(cleanCode);
+          return {
+            ok: false,
+            conflict: true,
+            remoteState: fresh.state || remotePayload,
+            error: 'Refused empty overwrite of existing team data.',
+          };
+        }
+
+        if (opts?.expectedUpdatedAt && remoteRow.updated_at) {
+          const remoteMs = Date.parse(remoteRow.updated_at as string);
+          const expectedMs = Date.parse(opts.expectedUpdatedAt);
+          if (
+            Number.isFinite(remoteMs) &&
+            Number.isFinite(expectedMs) &&
+            remoteMs > expectedMs + 5
+          ) {
+            const fresh = await pullTeamFromSupabase(cleanCode);
+            return {
+              ok: false,
+              conflict: true,
+              remoteState: fresh.state || remotePayload,
+              error: 'Another teammate updated this team just now.',
+            };
+          }
+        }
+      }
+    }
+
+    // CRITICAL FIX #4: Never force activeUserRole: 'admin' or expose PIN hashes in shared state!
+    const sanitized = stripSensitiveClientFields({
       ...state,
       teamCode: cleanCode,
-      activeUserRole: 'admin',
-    };
+    });
 
-    const { error } = await client.from(TEAMS_TABLE).upsert(
-      {
-        team_code: cleanCode,
-        owner_email: OWNER_EMAIL,
+    const { error } = await client
+      .from(TEAMS_TABLE)
+      .update({
         team_name: state.teamName,
-        payload: canonicalPayload,
+        join_locked: Boolean(state.joinLocked),
+        payload: sanitized,
         updated_at: state.updatedAt,
-      },
-      { onConflict: 'team_code' }
-    );
+      })
+      .eq('team_code', cleanCode);
+
     if (error) return { ok: false, error: error.message };
     return { ok: true };
   } catch (err) {
@@ -589,10 +929,10 @@ export async function pullTeamFromSupabase(
 ): Promise<{ state: TeamState | null; error?: string }> {
   try {
     const client = getSupabase();
-    const cleanCode = teamCode.trim().toUpperCase();
+    const cleanCode = normalizeTeamCodeInput(teamCode);
     const { data, error } = await client
       .from(TEAMS_TABLE)
-      .select('payload, updated_at')
+      .select('payload, admin_user_id, join_locked, updated_at')
       .eq('team_code', cleanCode)
       .maybeSingle();
 
@@ -600,13 +940,18 @@ export async function pullTeamFromSupabase(
     if (!data?.payload) return { state: null };
 
     const payload = data.payload as TeamState;
+    if (data.admin_user_id) {
+      payload.adminUserId = data.admin_user_id as string;
+    }
+    if (typeof data.join_locked === 'boolean') {
+      payload.joinLocked = data.join_locked;
+    }
 
-    // Merge any external pending rows from match_wallet_members if SQL RPC table is installed
     if (v2SchemaSupported !== false) {
       try {
         const { data: memberRows, error: memErr } = await client
           .from(MEMBERS_TABLE)
-          .select('id, device_id, member_name, access_role, status, linked_player_id, created_at')
+          .select('id, user_id, member_name, access_role, permissions, status, linked_player_id, created_at')
           .eq('team_code', cleanCode);
 
         if (memErr) {
@@ -617,21 +962,30 @@ export async function pullTeamFromSupabase(
           for (const row of memberRows) {
             const r = row as {
               id: string;
-              device_id: string;
+              user_id: string;
               member_name: string;
               access_role: string;
+              permissions?: MemberPermissions;
               status: MemberStatus;
               linked_player_id?: string | null;
               created_at: string;
             };
-            const idx = merged.findIndex((m) => m.deviceId === r.device_id);
-            if (idx < 0) {
+            const idx = merged.findIndex((m) => m.userId === r.user_id);
+            if (idx >= 0) {
+              merged[idx] = {
+                ...merged[idx],
+                role: mapAccessRoleToTeamRole(r.access_role),
+                permissions: r.permissions || merged[idx].permissions,
+                status: r.status,
+              };
+            } else {
               merged.push({
                 id: `tm-${r.id.slice(0, 8)}`,
-                deviceId: r.device_id,
+                userId: r.user_id,
                 name: r.member_name,
                 tag: r.access_role === 'admin' ? 'Admin' : 'Player',
                 role: mapAccessRoleToTeamRole(r.access_role),
+                permissions: r.permissions,
                 status: r.status,
                 linkedPlayerId: r.linked_player_id || undefined,
                 avatarColor: AVATAR_COLORS[merged.length % AVATAR_COLORS.length],
@@ -660,15 +1014,36 @@ export function subscribeToTeamRealtime(
   teamCode: string,
   onRemoteState: (remote: TeamState) => void,
   onBroadcastChat?: (msg: TeamChatMessage) => void,
-  onBroadcastChatDelete?: (messageId: string) => void
+  onBroadcastChatEdit?: (msg: TeamChatMessage) => void,
+  onBroadcastChatDelete?: (messageId: string) => void,
+  onMembershipChange?: () => void
 ): () => void {
   const client = getSupabase();
-  const normalized = teamCode.trim().toUpperCase();
+  const normalized = normalizeTeamCodeInput(teamCode);
   const prevChan = activeRoomChannels.get(normalized);
   if (prevChan) {
     activeRoomChannels.delete(normalized);
     void client.removeChannel(prevChan);
   }
+
+  let disposed = false;
+  let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+  const scheduleMergedPull = (fallbackPayload?: TeamState) => {
+    if (disposed) return;
+    if (refreshTimer) clearTimeout(refreshTimer);
+    refreshTimer = setTimeout(() => {
+      refreshTimer = null;
+      if (disposed) return;
+      void pullTeamFromSupabase(normalized).then((res) => {
+        if (disposed) return;
+        if (res.state) {
+          onRemoteState(res.state);
+        } else if (fallbackPayload) {
+          onRemoteState(fallbackPayload);
+        }
+      });
+    }, 100);
+  };
 
   const channel: RealtimeChannel = client
     .channel(`match-wallet-room-${normalized}`, {
@@ -684,15 +1059,32 @@ export function subscribeToTeamRealtime(
       },
       (payload) => {
         const nextRow = payload.new as { payload?: TeamState } | undefined;
-        if (nextRow?.payload) {
-          onRemoteState(nextRow.payload);
-        }
+        scheduleMergedPull(nextRow?.payload);
+      }
+    )
+    .on(
+      'postgres_changes',
+      {
+        event: '*',
+        schema: 'public',
+        table: MEMBERS_TABLE,
+        filter: `team_code=eq.${normalized}`,
+      },
+      () => {
+        onMembershipChange?.();
+        scheduleMergedPull();
       }
     )
     .on('broadcast', { event: 'chat_message' }, (eventPayload) => {
       const msg = eventPayload.payload as TeamChatMessage | undefined;
       if (msg && msg.id && msg.text && onBroadcastChat) {
         onBroadcastChat(msg);
+      }
+    })
+    .on('broadcast', { event: 'chat_edit' }, (eventPayload) => {
+      const msg = eventPayload.payload as TeamChatMessage | undefined;
+      if (msg && msg.id && onBroadcastChatEdit) {
+        onBroadcastChatEdit(msg);
       }
     })
     .on('broadcast', { event: 'chat_delete' }, (eventPayload) => {
@@ -706,6 +1098,11 @@ export function subscribeToTeamRealtime(
   activeRoomChannels.set(normalized, channel);
 
   return () => {
+    disposed = true;
+    if (refreshTimer) {
+      clearTimeout(refreshTimer);
+      refreshTimer = null;
+    }
     if (activeRoomChannels.get(normalized) === channel) {
       activeRoomChannels.delete(normalized);
     }
@@ -719,12 +1116,11 @@ export async function sendTeamChatMessageInSupabase(
 ): Promise<{ ok: boolean; error?: string }> {
   try {
     const client = getSupabase();
-    const cleanCode = teamCode.trim().toUpperCase();
+    const cleanCode = normalizeTeamCodeInput(teamCode);
     if (!cleanCode || !msg.id || !msg.text.trim()) {
       return { ok: false, error: 'Empty message' };
     }
 
-    // 1. Instant WebSocket Broadcast (<100ms to all online teammates, self: false prevents self-echo)
     const activeChan = activeRoomChannels.get(cleanCode);
     if (activeChan) {
       void activeChan.send({
@@ -734,30 +1130,22 @@ export async function sendTeamChatMessageInSupabase(
       });
     }
 
-    // 2. Optional dedicated messages table insert if v2 SQL schema is installed
-    if (v2SchemaSupported === true) {
-      void client
-        .from(MESSAGES_TABLE)
-        .upsert(
-          {
-            id: msg.id,
-            team_code: cleanCode,
-            sender_device_id: msg.senderDeviceId,
-            sender_name: msg.senderName,
-            sender_role: msg.senderRole,
-            avatar_color: msg.avatarColor,
-            body: msg.text,
-            created_at: msg.createdAt,
-          },
-          { onConflict: 'id' }
-        )
-        .then(
-          () => undefined,
-          () => undefined
-        );
+    if (v2SchemaSupported === true && msg.senderUserId) {
+      await client.from(MESSAGES_TABLE).upsert(
+        {
+          id: msg.id,
+          team_code: cleanCode,
+          sender_user_id: msg.senderUserId,
+          sender_name: msg.senderName,
+          sender_role: msg.senderRole,
+          avatar_color: msg.avatarColor,
+          body: msg.text,
+          created_at: msg.createdAt,
+        },
+        { onConflict: 'id' }
+      );
     }
 
-    // 3. Persist deduplicated message list in match_wallet_teams (allows View-Only members to chat without touching financial records!)
     const { data, error } = await client
       .from(TEAMS_TABLE)
       .select('payload')
@@ -775,11 +1163,11 @@ export async function sendTeamChatMessageInSupabase(
     const { error: updErr } = await client
       .from(TEAMS_TABLE)
       .update({
-        payload: {
+        payload: stripSensitiveClientFields({
           ...remote,
           chatMessages: mergedChat,
           updatedAt: nextStamp,
-        },
+        }),
         updated_at: nextStamp,
       })
       .eq('team_code', cleanCode);
@@ -794,13 +1182,74 @@ export async function sendTeamChatMessageInSupabase(
   }
 }
 
+export async function editTeamChatMessageInSupabase(
+  teamCode: string,
+  updatedMsg: TeamChatMessage
+): Promise<void> {
+  try {
+    const client = getSupabase();
+    const cleanCode = normalizeTeamCodeInput(teamCode);
+
+    const activeChan = activeRoomChannels.get(cleanCode);
+    if (activeChan) {
+      void activeChan.send({
+        type: 'broadcast',
+        event: 'chat_edit',
+        payload: updatedMsg,
+      });
+    }
+
+    if (v2SchemaSupported === true) {
+      void client
+        .from(MESSAGES_TABLE)
+        .update({
+          body: updatedMsg.text,
+          edited_at: updatedMsg.editedAt || new Date().toISOString(),
+        })
+        .eq('team_code', cleanCode)
+        .eq('id', updatedMsg.id)
+        .then(
+          () => undefined,
+          () => undefined
+        );
+    }
+
+    const { data } = await client
+      .from(TEAMS_TABLE)
+      .select('payload')
+      .eq('team_code', cleanCode)
+      .maybeSingle();
+
+    if (!data?.payload) return;
+    const remote = data.payload as TeamState;
+    const nextChat = (remote.chatMessages || []).map((m) =>
+      m.id === updatedMsg.id ? updatedMsg : m
+    );
+    const nextStamp = new Date().toISOString();
+
+    await client
+      .from(TEAMS_TABLE)
+      .update({
+        payload: stripSensitiveClientFields({
+          ...remote,
+          chatMessages: nextChat,
+          updatedAt: nextStamp,
+        }),
+        updated_at: nextStamp,
+      })
+      .eq('team_code', cleanCode);
+  } catch {
+    // Ignore transient chat edit error
+  }
+}
+
 export async function deleteTeamChatMessageInSupabase(
   teamCode: string,
   messageId: string
 ): Promise<void> {
   try {
     const client = getSupabase();
-    const cleanCode = teamCode.trim().toUpperCase();
+    const cleanCode = normalizeTeamCodeInput(teamCode);
 
     const activeChan = activeRoomChannels.get(cleanCode);
     if (activeChan) {
@@ -841,11 +1290,11 @@ export async function deleteTeamChatMessageInSupabase(
     await client
       .from(TEAMS_TABLE)
       .update({
-        payload: {
+        payload: stripSensitiveClientFields({
           ...remote,
           chatMessages: filtered,
           updatedAt: nextStamp,
-        },
+        }),
         updated_at: nextStamp,
       })
       .eq('team_code', cleanCode);

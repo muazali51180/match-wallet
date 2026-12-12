@@ -1,12 +1,14 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Bell,
   CalendarDays,
   CheckCircle2,
-  Cloud,
   Edit3,
   Eye,
   Home,
   Lock,
+  RotateCcw,
+  Search,
   Shield,
   Sun,
   SunMoon,
@@ -24,10 +26,18 @@ import {
 } from './components/ActionModals';
 import { PitchBrandIcon } from './components/CricketGraphics';
 import { FinanceTab } from './components/FinanceTab';
+import {
+  ActivityLogsModal,
+  ConfirmDialog,
+  ExportReportsModal,
+  GlobalSearchModal,
+  NotificationsModal,
+} from './components/GlobalOverlays';
 import { MatchesTab, NewMatchModal } from './components/MatchesTab';
+import { DashboardSkeleton } from './components/ModernIllustrations';
 import { OverviewTab } from './components/OverviewTab';
 import { PlayersTab } from './components/PlayersTab';
-import { TeamOnboardingScreen } from './components/TeamOnboardingScreen';
+import { PreTeamGuide } from './components/PreTeamGuide';
 import { TeamTab } from './components/TeamTab';
 import {
   AVATAR_COLORS,
@@ -35,15 +45,21 @@ import {
   createShowcaseTeamState,
 } from './data/seedData';
 import type {
+  ActivityLogEntry,
+  AppNotification,
   ExpenseCategory,
   FriendInviteRole,
   HolderType,
   MatchRecord,
+  MemberPermissions,
+  MemberStatus,
+  PendingExpenseRequest,
   Player,
   PlayerRole,
   PlayerType,
   TeamChatMessage,
   TeamMember,
+  TeamRole,
   TeamState,
 } from './types/ledger';
 import {
@@ -52,18 +68,29 @@ import {
   formatCurrency,
   generateWhatsAppSummary,
 } from './utils/calculations';
+import { hashAdminPin, verifyLocalPinWithRateLimit } from './utils/pinCrypto';
 import {
+  type AuthSessionUser,
   checkMyMembershipStatus,
   createTeamInSupabase,
   deleteTeamChatMessageInSupabase,
+  editTeamChatMessageInSupabase,
+  getCurrentAuthUser,
   mergeUniqueChatMessages,
   pullTeamFromSupabase,
   pushTeamToSupabase,
+  resendEmailSignupOtp,
   sendTeamChatMessageInSupabase,
+  setAdminPinInSupabase,
+  signInWithEmailPassword,
+  signOutAuth,
+  signUpWithEmailPassword,
   submitJoinRequestInSupabase,
+  subscribeAuthChanges,
   subscribeToTeamRealtime,
   syncMemberDecisionToTable,
   verifyAdminPinInSupabase,
+  verifyEmailSignupOtp,
 } from './utils/supabaseClient';
 import {
   clearTeamSession,
@@ -73,6 +100,7 @@ import {
   loadTeamSession,
   persistState,
   readPrefilledCodeFromHash,
+  rotateDeviceId,
   saveTeamSession,
   type TeamSession,
 } from './utils/sync';
@@ -89,7 +117,8 @@ export function App() {
   const [isShowcaseMode] = useState(
     () => new URLSearchParams(window.location.search).get('showcase') === '1'
   );
-  const [deviceId] = useState(() => getOrCreateDeviceId());
+  const [deviceId, setDeviceId] = useState(() => getOrCreateDeviceId());
+  const [authUser, setAuthUser] = useState<AuthSessionUser | null>(null);
   const [prefilledCode] = useState(() => readPrefilledCodeFromHash());
 
   const [session, setSession] = useState<TeamSession>(() => {
@@ -109,6 +138,17 @@ export function App() {
     'connecting' | 'connected' | 'error'
   >(() => (isShowcaseMode ? 'connected' : 'connecting'));
   const lastRemoteStampRef = useRef<string>('');
+  const hasInitialCloudPullRef = useRef<boolean>(false);
+  const dirtyLocalRef = useRef<boolean>(false);
+  const lastLocalMutationStampRef = useRef<string>('');
+  const sessionRef = useRef<TeamSession>(session);
+  const recentDecisionLocksRef = useRef<
+    Map<string, { status: MemberStatus; role: TeamRole; expiresAt: number }>
+  >(new Map());
+
+  useEffect(() => {
+    sessionRef.current = session;
+  }, [session]);
 
   const [state, setState] = useState<TeamState>(() => {
     if (isShowcaseMode) {
@@ -135,37 +175,118 @@ export function App() {
     return createFreshTeamState();
   });
 
-  const [tab, setTab] = useState<TabKey>('home');
+  const [tab, setTab] = useState<TabKey>(() =>
+    !isShowcaseMode && session.mode !== 'active' ? 'team' : 'home'
+  );
   const [selectedMatchId, setSelectedMatchId] = useState<string | null>(
     () => state.matches[0]?.id || null
   );
   const [showNewMatchModal, setShowNewMatchModal] = useState(false);
   const [showNewExpenseModal, setShowNewExpenseModal] = useState(false);
   const [showTransferModal, setShowTransferModal] = useState(false);
-  const [showSwitchTeamModal, setShowSwitchTeamModal] = useState<boolean>(() =>
-    Boolean(
-      !isShowcaseMode &&
-        prefilledCode &&
-        session.mode === 'active' &&
-        prefilledCode !== session.teamCode
-    )
-  );
   const [settlePlayerId, setSettlePlayerId] = useState<string | null>(null);
   const [addMoneyHolderId, setAddMoneyHolderId] = useState<string | null>(null);
   const [pinUnlocked, setPinUnlocked] = useState<boolean>(false);
   const [showPinModal, setShowPinModal] = useState<boolean>(false);
   const pendingPinActionRef = useRef<(() => void) | null>(null);
-  const [toast, setToast] = useState<string | null>(null);
+  const pendingCountRef = useRef<number>(
+    state.teamMembers.filter((m) => m.status === 'pending').length
+  );
 
-  const notify = (message: string) => {
-    setToast(message);
+  useEffect(() => {
+    pendingCountRef.current = state.teamMembers.filter(
+      (m) => m.status === 'pending'
+    ).length;
+  }, [state.teamMembers]);
+
+  const [isInitialCloudLoading, setIsInitialCloudLoading] = useState<boolean>(() => {
+    if (isShowcaseMode) return false;
+    const init = loadTeamSession();
+    return init.mode === 'active' && Boolean(init.teamCode) && !loadSavedState(init.teamCode);
+  });
+  const [showSearchModal, setShowSearchModal] = useState(false);
+  const [showNotificationsModal, setShowNotificationsModal] = useState(false);
+  const [showLogsModal, setShowLogsModal] = useState(false);
+  const [showExportModal, setShowExportModal] = useState(false);
+  const [confirmState, setConfirmState] = useState<{
+    title: string;
+    message: string;
+    confirmLabel?: string;
+    action: () => void;
+  } | null>(null);
+  const [notifications, setNotifications] = useState<AppNotification[]>([]);
+  const [pushEnabled, setPushEnabled] = useState<boolean>(() => {
+    try {
+      return (
+        typeof window !== 'undefined' &&
+        'Notification' in window &&
+        window.Notification.permission === 'granted'
+      );
+    } catch {
+      return false;
+    }
+  });
+
+  const [toast, setToast] = useState<{
+    message: string;
+    onUndo?: () => void;
+  } | null>(null);
+
+  const notify = (message: string, onUndo?: () => void) => {
+    setToast({ message, onUndo });
   };
+
+  const pushAppAlert = useCallback(
+    (
+      title: string,
+      body: string,
+      accent: AppNotification['accent'] = 'green',
+      alertTab?: TabKey
+    ) => {
+      const next: AppNotification = {
+        id: makeId('notif'),
+        title,
+        body,
+        accent,
+        read: false,
+        tab: alertTab,
+        createdAt: new Date().toISOString(),
+      };
+      setNotifications((prev) => [next, ...prev].slice(0, 30));
+      if (
+        pushEnabled &&
+        typeof window !== 'undefined' &&
+        'Notification' in window &&
+        window.Notification.permission === 'granted' &&
+        document.hidden
+      ) {
+        try {
+          new window.Notification(title, { body });
+        } catch {
+          // Ignore notification permission edge error
+        }
+      }
+    },
+    [pushEnabled]
+  );
 
   useEffect(() => {
     if (!toast) return;
-    const t = setTimeout(() => setToast(null), 2600);
+    const t = setTimeout(() => setToast(null), toast.onUndo ? 4500 : 2600);
     return () => clearTimeout(t);
   }, [toast]);
+
+  // Global Keyboard Search Shortcut (Ctrl/Cmd + K)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setShowSearchModal((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
 
   useEffect(() => {
     if (isShowcaseMode) return;
@@ -179,7 +300,7 @@ export function App() {
     if (metaTheme) {
       metaTheme.setAttribute(
         'content',
-        state.themeMode === 'daylight' ? '#FFFFFF' : '#34332F'
+        state.themeMode === 'daylight' ? '#FFFFFF' : '#131C18'
       );
     }
   }, [state.themeMode]);
@@ -193,6 +314,12 @@ export function App() {
     }
   }, []);
 
+  useEffect(() => {
+    if (isShowcaseMode) return;
+    void getCurrentAuthUser().then((u) => setAuthUser(u));
+    return subscribeAuthChanges((u) => setAuthUser(u));
+  }, [isShowcaseMode]);
+
   // Live Realtime Watcher while Pending Admin Approval (Unlocks 1s after Admin approves!)
   useEffect(() => {
     if (isShowcaseMode) return;
@@ -201,21 +328,24 @@ export function App() {
     let cancelled = false;
 
     const applyStatusCheck = async () => {
-      const res = await checkMyMembershipStatus(session.teamCode, deviceId);
+      const currentSess = sessionRef.current;
+      const res = await checkMyMembershipStatus(currentSess.teamCode, deviceId, authUser?.id);
       if (cancelled) return;
       if (res.status === 'approved') {
-        const pulled = await pullTeamFromSupabase(session.teamCode);
-        if (cancelled || !pulled.state) return;
+        const pulled = await pullTeamFromSupabase(currentSess.teamCode);
+        if (cancelled || pulled.error || !pulled.state) return;
         const nextSession: TeamSession = {
           mode: 'active',
-          teamCode: session.teamCode,
+          teamCode: currentSess.teamCode,
           teamName: pulled.state.teamName,
-          memberName: res.memberName || session.memberName,
+          memberName: res.memberName || currentSess.memberName,
           role: res.role,
         };
+        hasInitialCloudPullRef.current = true;
+        dirtyLocalRef.current = false;
+        lastRemoteStampRef.current = pulled.state.updatedAt;
         saveTeamSession(nextSession);
         setSession(nextSession);
-        lastRemoteStampRef.current = pulled.state.updatedAt;
         setState((prev) => ({
           ...pulled.state!,
           themeMode: prev.themeMode,
@@ -227,7 +357,7 @@ export function App() {
         setCloudStatus('connected');
         notify(`Approved! Welcome to ${pulled.state.teamName}`);
       } else if (res.status === 'rejected') {
-        const nextSession: TeamSession = { ...session, mode: 'rejected' };
+        const nextSession: TeamSession = { ...currentSess, mode: 'rejected' };
         saveTeamSession(nextSession);
         setSession(nextSession);
       }
@@ -235,43 +365,62 @@ export function App() {
 
     void applyStatusCheck();
 
-    const unsubscribe = subscribeToTeamRealtime(session.teamCode, (remote) => {
-      if (cancelled) return;
-      const me = (remote.teamMembers || []).find((m) => m.deviceId === deviceId);
-      if (!me) return;
-      if (me.status === 'approved' || me.status === 'joined') {
-        const nextSession: TeamSession = {
-          mode: 'active',
-          teamCode: session.teamCode,
-          teamName: remote.teamName,
-          memberName: me.name,
-          role: me.role,
-        };
-        saveTeamSession(nextSession);
-        setSession(nextSession);
-        lastRemoteStampRef.current = remote.updatedAt;
-        setState((prev) => ({
-          ...remote,
-          themeMode: prev.themeMode,
-          liteMotion: prev.liteMotion,
-          activeUserRole: me.role,
-          activeUserName: me.name,
-        }));
-        setSelectedMatchId(remote.matches[0]?.id || null);
-        setCloudStatus('connected');
-        notify(`Approved! Welcome to ${remote.teamName}`);
-      } else if (me.status === 'rejected') {
-        const nextSession: TeamSession = { ...session, mode: 'rejected' };
-        saveTeamSession(nextSession);
-        setSession(nextSession);
+    const unsubscribe = subscribeToTeamRealtime(
+      session.teamCode,
+      (remote) => {
+        if (cancelled) return;
+        const currentSess = sessionRef.current;
+        const me = (remote.teamMembers || []).find(
+          (m) => (authUser?.id && m.userId === authUser.id) || m.deviceId === deviceId
+        );
+        if (!me) return;
+        if (me.status === 'approved' || me.status === 'joined') {
+          const nextSession: TeamSession = {
+            mode: 'active',
+            teamCode: currentSess.teamCode,
+            teamName: remote.teamName,
+            memberName: me.name,
+            role: me.role,
+          };
+          hasInitialCloudPullRef.current = true;
+          dirtyLocalRef.current = false;
+          lastRemoteStampRef.current = remote.updatedAt;
+          saveTeamSession(nextSession);
+          setSession(nextSession);
+          setState((prev) => ({
+            ...remote,
+            themeMode: prev.themeMode,
+            liteMotion: prev.liteMotion,
+            activeUserRole: me.role,
+            activeUserName: me.name,
+          }));
+          setSelectedMatchId(remote.matches[0]?.id || null);
+          setCloudStatus('connected');
+          notify(`Approved! Welcome to ${remote.teamName}`);
+        } else if (me.status === 'rejected') {
+          const nextSession: TeamSession = { ...currentSess, mode: 'rejected' };
+          saveTeamSession(nextSession);
+          setSession(nextSession);
+        }
+      },
+      undefined,
+      undefined,
+      undefined,
+      () => {
+        if (!cancelled) void applyStatusCheck();
       }
-    });
+    );
+
+    const pendingPoll = setInterval(() => {
+      if (!cancelled) void applyStatusCheck();
+    }, 5000);
 
     return () => {
       cancelled = true;
+      clearInterval(pendingPoll);
       unsubscribe();
     };
-  }, [isShowcaseMode, session, deviceId]);
+  }, [isShowcaseMode, session.mode, session.teamCode, deviceId, authUser?.id]);
 
   // Active Team Supabase Pull + Realtime Subscription (Multi-Team Scoped by teamCode)
   useEffect(() => {
@@ -280,17 +429,32 @@ export function App() {
 
     let cancelled = false;
     const activeCode = session.teamCode;
+    hasInitialCloudPullRef.current = false;
+    dirtyLocalRef.current = false;
 
     const applyRemoteToActiveSession = (remote: TeamState) => {
-      const me = (remote.teamMembers || []).find((m) => m.deviceId === deviceId);
+      const currentSess = sessionRef.current;
+      const nowMs = Date.now();
+      for (const [uid, lock] of recentDecisionLocksRef.current.entries()) {
+        if (lock.expiresAt <= nowMs) {
+          recentDecisionLocksRef.current.delete(uid);
+        }
+      }
+
+      const me = (remote.teamMembers || []).find(
+        (m) => (authUser?.id && m.userId === authUser.id) || m.deviceId === deviceId
+      );
       const isLegacyAdmin =
-        session.role === 'admin' &&
-        (!remote.adminDeviceId || remote.adminDeviceId === deviceId);
+        (authUser?.id && remote.adminUserId === authUser.id) ||
+        (currentSess.role === 'admin' &&
+          (!remote.adminDeviceId || remote.adminDeviceId === deviceId));
 
       // Live revocation / rejection enforcement for non-Admin members
-      if (!isLegacyAdmin && session.role !== 'admin') {
+      if (!isLegacyAdmin && currentSess.role !== 'admin') {
         if (!me) {
           clearTeamSession();
+          hasInitialCloudPullRef.current = false;
+          dirtyLocalRef.current = false;
           setSession({
             mode: 'unset',
             teamCode: '',
@@ -302,29 +466,50 @@ export function App() {
           return;
         }
         if (me.status === 'rejected') {
-          const rej: TeamSession = { ...session, mode: 'rejected' };
+          hasInitialCloudPullRef.current = false;
+          dirtyLocalRef.current = false;
+          const rej: TeamSession = { ...currentSess, mode: 'rejected' };
           saveTeamSession(rej);
           setSession(rej);
           return;
         }
         if (me.status === 'pending') {
-          const pend: TeamSession = { ...session, mode: 'pending' };
+          hasInitialCloudPullRef.current = false;
+          dirtyLocalRef.current = false;
+          const pend: TeamSession = { ...currentSess, mode: 'pending' };
           saveTeamSession(pend);
           setSession(pend);
           return;
         }
       }
 
+      // Guard against stale/out-of-order remote polls or overwriting unsaved local mutations
+      if (
+        lastRemoteStampRef.current &&
+        remote.updatedAt &&
+        remote.updatedAt < lastRemoteStampRef.current
+      ) {
+        return;
+      }
+      if (
+        dirtyLocalRef.current &&
+        (!lastRemoteStampRef.current ||
+          !remote.updatedAt ||
+          remote.updatedAt <= lastRemoteStampRef.current)
+      ) {
+        return;
+      }
+
       const resolvedRole = isLegacyAdmin
         ? 'admin'
         : me
         ? me.role
-        : session.role;
-      const resolvedName = me?.name || session.memberName || remote.activeUserName;
+        : currentSess.role;
+      const resolvedName = me?.name || currentSess.memberName || remote.activeUserName;
 
-      if (resolvedRole !== session.role || remote.teamName !== session.teamName) {
+      if (resolvedRole !== currentSess.role || remote.teamName !== currentSess.teamName) {
         const updatedSess: TeamSession = {
-          ...session,
+          ...currentSess,
           teamName: remote.teamName,
           memberName: resolvedName,
           role: resolvedRole,
@@ -333,24 +518,43 @@ export function App() {
         setSession(updatedSess);
       }
 
-      // Auto-attach deviceId to legacy Admin row once so multi-device checks stay clean
-      let normalizedMembers = remote.teamMembers || [];
+      // Preserve short in-flight Admin approval/rejection decisions against slightly lagging table reads
+      let normalizedMembers = (remote.teamMembers || []).map((m) => {
+        const lock = m.userId ? recentDecisionLocksRef.current.get(m.userId) : undefined;
+        if (!lock) return m;
+        return { ...m, status: lock.status, role: lock.role };
+      });
+
+      // Auto-attach deviceId/userId to legacy Admin row once so multi-device checks stay clean
       let needsAdminDeviceStamp = false;
       if (
         isLegacyAdmin &&
-        !normalizedMembers.some((m) => m.deviceId === deviceId)
+        !normalizedMembers.some(
+          (m) => (authUser?.id && m.userId === authUser.id) || m.deviceId === deviceId
+        )
       ) {
         const adminIdx = normalizedMembers.findIndex((m) => m.role === 'admin');
         if (adminIdx >= 0) {
           normalizedMembers = normalizedMembers.map((m, i) =>
-            i === adminIdx ? { ...m, deviceId, status: 'approved' } : m
+            i === adminIdx
+              ? { ...m, userId: authUser?.id || m.userId, deviceId, status: 'approved' }
+              : m
           );
           needsAdminDeviceStamp = true;
         }
       }
 
-      if (!needsAdminDeviceStamp) {
+      if (needsAdminDeviceStamp) {
+        dirtyLocalRef.current = true;
+      } else {
         lastRemoteStampRef.current = remote.updatedAt;
+      }
+
+      const stampedUpdatedAt = needsAdminDeviceStamp
+        ? new Date().toISOString()
+        : remote.updatedAt;
+      if (needsAdminDeviceStamp) {
+        lastLocalMutationStampRef.current = stampedUpdatedAt;
       }
 
       setState((prev) => ({
@@ -360,21 +564,26 @@ export function App() {
           prev.chatMessages ?? [],
           remote.chatMessages ?? []
         ),
+        adminUserId: remote.adminUserId || (isLegacyAdmin ? authUser?.id : undefined),
         adminDeviceId: remote.adminDeviceId || (isLegacyAdmin ? deviceId : undefined),
+        ownerPinHash: prev.ownerPinHash,
+        hasAdminPin: remote.hasAdminPin || Boolean(prev.ownerPinHash),
         themeMode: prev.themeMode,
         liteMotion: prev.liteMotion,
         activeUserRole: resolvedRole,
         activeUserName: resolvedName,
-        updatedAt: needsAdminDeviceStamp ? new Date().toISOString() : remote.updatedAt,
+        updatedAt: stampedUpdatedAt,
       }));
     };
 
     void pullTeamFromSupabase(activeCode).then((res) => {
       if (cancelled) return;
+      setIsInitialCloudLoading(false);
       if (res.error) {
         setCloudStatus('error');
         return;
       }
+      hasInitialCloudPullRef.current = true;
       setCloudStatus('connected');
       if (res.state) {
         applyRemoteToActiveSession(res.state);
@@ -385,16 +594,42 @@ export function App() {
       activeCode,
       (remote) => {
         if (cancelled) return;
+        hasInitialCloudPullRef.current = true;
         setCloudStatus('connected');
+        const nextPending = (remote.teamMembers || []).filter((m) => m.status === 'pending').length;
+        if (nextPending > pendingCountRef.current && sessionRef.current.role === 'admin') {
+          const newest = (remote.teamMembers || []).find((m) => m.status === 'pending');
+          pushAppAlert(
+            'New Join Request',
+            `${newest?.name || 'Player'} wants to join ${remote.teamName}.`,
+            'amber',
+            'team'
+          );
+        }
         applyRemoteToActiveSession(remote);
       },
       (incomingMsg) => {
         if (cancelled) return;
+        pushAppAlert(
+          `New message from ${incomingMsg.senderName}`,
+          incomingMsg.text,
+          'sky',
+          'team'
+        );
         setState((prev) => ({
           ...prev,
           chatMessages: mergeUniqueChatMessages(prev.chatMessages ?? [], [
             incomingMsg,
           ]),
+        }));
+      },
+      (editedMsg) => {
+        if (cancelled) return;
+        setState((prev) => ({
+          ...prev,
+          chatMessages: (prev.chatMessages ?? []).map((m) =>
+            m.id === editedMsg.id ? editedMsg : m
+          ),
         }));
       },
       (deletedId) => {
@@ -410,19 +645,34 @@ export function App() {
       }
     );
 
+    // Background 5s sync fallback in case mobile browser pauses WebSocket
+    const syncInterval = setInterval(() => {
+      void pullTeamFromSupabase(activeCode).then((res) => {
+        if (cancelled) return;
+        if (res.error) {
+          setCloudStatus('error');
+          return;
+        }
+        hasInitialCloudPullRef.current = true;
+        setCloudStatus('connected');
+        if (res.state) {
+          applyRemoteToActiveSession(res.state);
+        }
+      });
+    }, 5000);
+
     return () => {
       cancelled = true;
+      clearInterval(syncInterval);
       unsubscribe();
     };
   }, [
     isShowcaseMode,
     session.mode,
     session.teamCode,
-    session.role,
-    session.teamName,
-    session.memberName,
     deviceId,
-    session,
+    authUser?.id,
+    pushAppAlert,
   ]);
 
   // Silent Background Debounced Push to Supabase (Admin & Free-Hand Editors Only)
@@ -430,33 +680,132 @@ export function App() {
     if (isShowcaseMode) return;
     if (session.mode !== 'active' || !state.teamCode) return;
     if (state.activeUserRole === 'viewer') return;
+    if (!hasInitialCloudPullRef.current || !dirtyLocalRef.current) return;
     if (state.updatedAt === lastRemoteStampRef.current) return;
 
+    const snapshot = state;
+    const expectedStamp = lastRemoteStampRef.current || undefined;
+
     const timer = setTimeout(() => {
-      void pushTeamToSupabase(state).then((res) => {
-        setCloudStatus(res.ok ? 'connected' : 'error');
+      void pushTeamToSupabase(snapshot, {
+        expectedUpdatedAt: expectedStamp,
+      }).then((res) => {
+        if (res.ok) {
+          setCloudStatus('connected');
+          lastRemoteStampRef.current = snapshot.updatedAt;
+          if (lastLocalMutationStampRef.current === snapshot.updatedAt) {
+            dirtyLocalRef.current = false;
+          }
+        } else if (res.conflict && res.remoteState) {
+          setCloudStatus('connected');
+          dirtyLocalRef.current = false;
+          lastRemoteStampRef.current = res.remoteState.updatedAt;
+          setState((prev) => ({
+            ...res.remoteState!,
+            chatMessages: mergeUniqueChatMessages(
+              prev.chatMessages ?? [],
+              res.remoteState!.chatMessages ?? []
+            ),
+            themeMode: prev.themeMode,
+            liteMotion: prev.liteMotion,
+            activeUserRole: prev.activeUserRole,
+            activeUserName: prev.activeUserName,
+          }));
+          notify(res.error || 'Team ledger refreshed with latest cloud changes.');
+        } else {
+          setCloudStatus('error');
+        }
       });
     }, 350);
 
     return () => clearTimeout(timer);
   }, [state, isShowcaseMode, session.mode]);
 
-  const canEdit = state.activeUserRole !== 'viewer';
+  const myMemberRecord = state.teamMembers.find(
+    (m) =>
+      (authUser?.id && m.userId === authUser.id) ||
+      (m.deviceId && m.deviceId === deviceId)
+  );
+  const isAdminUser = state.activeUserRole === 'admin';
+  const myPermissions: MemberPermissions = isAdminUser
+    ? { collectFees: true, addExpenses: true, managePlayers: true }
+    : state.activeUserRole === 'cashier'
+    ? myMemberRecord?.permissions ?? {
+        collectFees: true,
+        addExpenses: true,
+        managePlayers: true,
+      }
+    : { collectFees: false, addExpenses: false, managePlayers: false };
+  const canCollectFees =
+    isAdminUser || (state.activeUserRole === 'cashier' && myPermissions.collectFees);
+  const canAddExpenses =
+    isAdminUser || (state.activeUserRole === 'cashier' && myPermissions.addExpenses);
+  const canManagePlayers =
+    isAdminUser || (state.activeUserRole === 'cashier' && myPermissions.managePlayers);
+  const canEdit =
+    isAdminUser ||
+    (state.activeUserRole === 'cashier' &&
+      (canCollectFees || canAddExpenses || canManagePlayers));
+  const hasAdminPin = Boolean(state.hasAdminPin || state.ownerPinHash);
+
   const totals = computeClubTotals(state);
   const pendingRequestsCount =
     state.activeUserRole === 'admin'
-      ? state.teamMembers.filter((m) => m.status === 'pending').length
+      ? state.teamMembers.filter((m) => m.status === 'pending').length +
+        (state.pendingExpenses?.length ?? 0)
       : 0;
 
-  const updateState = (updater: (prev: TeamState) => TeamState) => {
-    setState((prev) => ({
-      ...updater(prev),
-      updatedAt: new Date().toISOString(),
-    }));
+  const appendLog = (
+    prev: TeamState,
+    action: string,
+    detail: string,
+    amount?: number,
+    accent: ActivityLogEntry['accent'] = 'green'
+  ): ActivityLogEntry[] => {
+    const entry: ActivityLogEntry = {
+      id: makeId('log'),
+      action,
+      detail,
+      actorName: prev.activeUserName || 'Member',
+      amount,
+      accent,
+      createdAt: new Date().toISOString(),
+    };
+    return [entry, ...(prev.activityLogs ?? [])].slice(0, 120);
+  };
+
+  const updateState = (
+    updater: (prev: TeamState) => TeamState,
+    logSpec?: {
+      action: string;
+      detail: string;
+      amount?: number;
+      accent?: ActivityLogEntry['accent'];
+    }
+  ) => {
+    const nextStamp = new Date().toISOString();
+    dirtyLocalRef.current = true;
+    lastLocalMutationStampRef.current = nextStamp;
+    setState((prev) => {
+      const updated = updater(prev);
+      return {
+        ...updated,
+        activityLogs: logSpec
+          ? appendLog(
+              updated,
+              logSpec.action,
+              logSpec.detail,
+              logSpec.amount,
+              logSpec.accent
+            )
+          : updated.activityLogs,
+        updatedAt: nextStamp,
+      };
+    });
   };
 
   const requireOwnerPin = (action: () => void) => {
-    if (!state.ownerPin || pinUnlocked) {
+    if (!hasAdminPin || pinUnlocked) {
       action();
       return;
     }
@@ -474,6 +823,7 @@ export function App() {
     const res = await createTeamInSupabase({
       ...payload,
       deviceId,
+      authUser,
     });
     if (!res.ok || !res.state) {
       notify(res.error || 'Could not create team on Supabase');
@@ -487,9 +837,11 @@ export function App() {
       memberName: payload.adminName,
       role: 'admin',
     };
+    hasInitialCloudPullRef.current = true;
+    dirtyLocalRef.current = false;
+    lastRemoteStampRef.current = created.updatedAt;
     saveTeamSession(nextSession);
     setSession(nextSession);
-    lastRemoteStampRef.current = created.updatedAt;
     setState((prev) => ({
       ...created,
       themeMode: prev.themeMode,
@@ -497,7 +849,6 @@ export function App() {
     }));
     setPinUnlocked(Boolean(payload.adminPin));
     setSelectedMatchId(null);
-    setShowSwitchTeamModal(false);
     setTab('team');
     setCloudStatus('connected');
     notify(`Team Created! Code: ${created.teamCode}`);
@@ -512,43 +863,50 @@ export function App() {
       teamCode: payload.teamCode,
       memberName: payload.memberName,
       deviceId,
+      authUser,
     });
     if (!res.ok || !res.teamCode) {
       notify(res.error || 'Could not send join request');
       return;
     }
 
-    setShowSwitchTeamModal(false);
-
     if (res.status === 'approved') {
       const pulled = await pullTeamFromSupabase(res.teamCode);
+      if (pulled.error || !pulled.state) {
+        notify(pulled.error || 'Team data load nahi ho saka — dubara try karein.');
+        return;
+      }
       const role = res.role || 'viewer';
       const nextSession: TeamSession = {
         mode: 'active',
         teamCode: res.teamCode,
-        teamName: res.teamName || pulled.state?.teamName || 'Cricket Team',
+        teamName: res.teamName || pulled.state.teamName || 'Cricket Team',
         memberName: payload.memberName,
         role,
       };
+      hasInitialCloudPullRef.current = true;
+      dirtyLocalRef.current = false;
+      lastRemoteStampRef.current = pulled.state.updatedAt;
       saveTeamSession(nextSession);
       setSession(nextSession);
-      if (pulled.state) {
-        lastRemoteStampRef.current = pulled.state.updatedAt;
-        setState((prev) => ({
-          ...pulled.state!,
-          themeMode: prev.themeMode,
-          liteMotion: prev.liteMotion,
-          activeUserRole: role,
-          activeUserName: payload.memberName,
-        }));
-        setSelectedMatchId(pulled.state.matches[0]?.id || null);
-      }
+      setState((prev) => ({
+        ...pulled.state!,
+        themeMode: prev.themeMode,
+        liteMotion: prev.liteMotion,
+        activeUserRole: role,
+        activeUserName: payload.memberName,
+      }));
+      setSelectedMatchId(pulled.state.matches[0]?.id || null);
+      setCloudStatus('connected');
       setTab('home');
       notify(`Connected to ${nextSession.teamName}`);
       return;
     }
 
     // Strict Pending Lock: clear local financial state & wait for Admin approval
+    hasInitialCloudPullRef.current = false;
+    dirtyLocalRef.current = false;
+    lastRemoteStampRef.current = '';
     const pendingSession: TeamSession = {
       mode: 'pending',
       teamCode: res.teamCode,
@@ -580,34 +938,39 @@ export function App() {
       pin: payload.pin,
       deviceId,
       adminName: payload.adminName,
+      authUser,
     });
     if (!res.ok || !res.teamCode) {
       notify(res.error || 'Admin login failed');
       return;
     }
     const pulled = await pullTeamFromSupabase(res.teamCode);
+    if (pulled.error || !pulled.state) {
+      notify(pulled.error || 'Team data load nahi ho saka — dubara try karein.');
+      return;
+    }
     const nextSession: TeamSession = {
       mode: 'active',
       teamCode: res.teamCode,
-      teamName: res.teamName || pulled.state?.teamName || 'Cricket Team',
+      teamName: res.teamName || pulled.state.teamName || 'Cricket Team',
       memberName: res.adminName || payload.adminName,
       role: 'admin',
     };
+    hasInitialCloudPullRef.current = true;
+    dirtyLocalRef.current = false;
+    lastRemoteStampRef.current = pulled.state.updatedAt;
     saveTeamSession(nextSession);
     setSession(nextSession);
-    if (pulled.state) {
-      lastRemoteStampRef.current = pulled.state.updatedAt;
-      setState((prev) => ({
-        ...pulled.state!,
-        themeMode: prev.themeMode,
-        liteMotion: prev.liteMotion,
-        activeUserRole: 'admin',
-        activeUserName: nextSession.memberName,
-      }));
-      setSelectedMatchId(pulled.state.matches[0]?.id || null);
-    }
+    setState((prev) => ({
+      ...pulled.state!,
+      themeMode: prev.themeMode,
+      liteMotion: prev.liteMotion,
+      activeUserRole: 'admin',
+      activeUserName: nextSession.memberName,
+    }));
+    setSelectedMatchId(pulled.state.matches[0]?.id || null);
+    setCloudStatus('connected');
     setPinUnlocked(true);
-    setShowSwitchTeamModal(false);
     setTab('team');
     notify(`Admin unlocked for ${nextSession.teamName}`);
   };
@@ -651,35 +1014,55 @@ export function App() {
   const handleApproveMember = (memberId: string, grantRole: FriendInviteRole) => {
     const target = state.teamMembers.find((m) => m.id === memberId);
     if (!target) return;
+    const defaultPerms: MemberPermissions =
+      grantRole === 'cashier'
+        ? { collectFees: true, addExpenses: true, managePlayers: true }
+        : { collectFees: false, addExpenses: false, managePlayers: false };
 
     let assignedPid = target.linkedPlayerId;
-    updateState((prev) => {
-      let nextPlayers = prev.players;
-      if (prev.autoAddApprovedToSquad !== false) {
-        const res = ensureMemberInPlayers(prev.players, target);
-        nextPlayers = res.nextPlayers;
-        assignedPid = res.linkedPlayerId;
+    if (target.userId) {
+      recentDecisionLocksRef.current.set(target.userId, {
+        status: 'approved',
+        role: grantRole,
+        expiresAt: Date.now() + 4000,
+      });
+    }
+    updateState(
+      (prev) => {
+        let nextPlayers = prev.players;
+        if (prev.autoAddApprovedToSquad !== false) {
+          const res = ensureMemberInPlayers(prev.players, target);
+          nextPlayers = res.nextPlayers;
+          assignedPid = res.linkedPlayerId;
+        }
+        return {
+          ...prev,
+          players: nextPlayers,
+          teamMembers: prev.teamMembers.map((m) =>
+            m.id !== memberId
+              ? m
+              : {
+                  ...m,
+                  role: grantRole,
+                  permissions: defaultPerms,
+                  status: 'approved',
+                  linkedPlayerId: assignedPid,
+                }
+          ),
+        };
+      },
+      {
+        action: 'Member Approved',
+        detail: `${target.name} (${grantRole === 'cashier' ? 'Free Hand' : 'View Only'})`,
+        accent: 'green',
       }
-      return {
-        ...prev,
-        players: nextPlayers,
-        teamMembers: prev.teamMembers.map((m) =>
-          m.id !== memberId
-            ? m
-            : {
-                ...m,
-                role: grantRole,
-                status: 'approved',
-                linkedPlayerId: assignedPid,
-              }
-        ),
-      };
-    });
+    );
 
     void syncMemberDecisionToTable({
       teamCode: state.teamCode,
-      deviceId: target.deviceId,
+      userId: target.userId,
       role: grantRole,
+      permissions: defaultPerms,
       status: 'approved',
       linkedPlayerId: assignedPid,
     });
@@ -694,27 +1077,45 @@ export function App() {
   const handleApproveAllPending = () => {
     const pendingList = state.teamMembers.filter((m) => m.status === 'pending');
     if (pendingList.length === 0) return;
+    const viewerPerms: MemberPermissions = {
+      collectFees: false,
+      addExpenses: false,
+      managePlayers: false,
+    };
+
+    const assignedByMemberId = new Map<string, string | undefined>();
+    let workingPlayers = state.players;
+    for (const m of pendingList) {
+      let pid = m.linkedPlayerId;
+      if (state.autoAddApprovedToSquad !== false) {
+        const res = ensureMemberInPlayers(workingPlayers, m);
+        workingPlayers = res.nextPlayers;
+        pid = res.linkedPlayerId;
+      }
+      assignedByMemberId.set(m.id, pid);
+      if (m.userId) {
+        recentDecisionLocksRef.current.set(m.userId, {
+          status: 'approved',
+          role: 'viewer',
+          expiresAt: Date.now() + 4000,
+        });
+      }
+    }
 
     updateState((prev) => {
       let nextPlayers = prev.players;
       const nextMembers = prev.teamMembers.map((m) => {
         if (m.status !== 'pending') return m;
-        let pid = m.linkedPlayerId;
+        let pid = assignedByMemberId.get(m.id) ?? m.linkedPlayerId;
         if (prev.autoAddApprovedToSquad !== false) {
           const res = ensureMemberInPlayers(nextPlayers, m);
           nextPlayers = res.nextPlayers;
           pid = res.linkedPlayerId;
         }
-        void syncMemberDecisionToTable({
-          teamCode: prev.teamCode,
-          deviceId: m.deviceId,
-          role: 'viewer',
-          status: 'approved',
-          linkedPlayerId: pid,
-        });
         return {
           ...m,
           role: 'viewer' as const,
+          permissions: viewerPerms,
           status: 'approved' as const,
           linkedPlayerId: pid,
         };
@@ -727,12 +1128,30 @@ export function App() {
       };
     });
 
+    for (const m of pendingList) {
+      void syncMemberDecisionToTable({
+        teamCode: state.teamCode,
+        userId: m.userId,
+        role: 'viewer',
+        permissions: viewerPerms,
+        status: 'approved',
+        linkedPlayerId: assignedByMemberId.get(m.id) ?? m.linkedPlayerId,
+      });
+    }
+
     notify(`${pendingList.length} teammates approved & added to Squad`);
   };
 
   const handleRejectMember = (memberId: string) => {
     const target = state.teamMembers.find((m) => m.id === memberId);
     if (!target) return;
+    if (target.userId) {
+      recentDecisionLocksRef.current.set(target.userId, {
+        status: 'rejected',
+        role: target.role,
+        expiresAt: Date.now() + 4000,
+      });
+    }
     updateState((prev) => ({
       ...prev,
       teamMembers: prev.teamMembers.map((m) =>
@@ -741,7 +1160,7 @@ export function App() {
     }));
     void syncMemberDecisionToTable({
       teamCode: state.teamCode,
-      deviceId: target.deviceId,
+      userId: target.userId,
       role: 'viewer',
       status: 'rejected',
     });
@@ -757,57 +1176,66 @@ export function App() {
   ) => {
     const safeAmount = Math.max(0, Math.round(paidAmount));
     const today = new Date().toISOString().slice(0, 10);
-    updateState((prev) => ({
-      ...prev,
-      matches: prev.matches.map((m) => {
-        if (m.id !== matchId) return m;
-        return {
-          ...m,
-          updatedBy: prev.activeUserName,
-          entries: m.entries.map((entry) => {
-            if (entry.playerId !== playerId) return entry;
-            const nextFee =
-              customFeeAmount !== undefined
-                ? Math.max(0, Math.round(customFeeAmount))
-                : entry.feeAmount;
-            const isPaid = safeAmount >= nextFee;
-            let nextPayments: { amount: number; holderId: string; date: string }[] = [];
-            if (safeAmount > 0) {
-              const prevPayments =
-                entry.payments && entry.payments.length > 0
-                  ? entry.payments
-                  : entry.paidAmount > 0 && entry.paidToHolderId
-                  ? [
-                      {
-                        amount: entry.paidAmount,
-                        holderId: entry.paidToHolderId,
-                        date: entry.paidAt || today,
-                      },
-                    ]
-                  : [];
-              if (safeAmount > entry.paidAmount && prevPayments.length > 0) {
-                const delta = safeAmount - entry.paidAmount;
-                nextPayments = [
-                  ...prevPayments,
-                  { amount: delta, holderId, date: today },
-                ];
-              } else {
-                nextPayments = [{ amount: safeAmount, holderId, date: today }];
+    const pName = state.players.find((p) => p.id === playerId)?.name || 'Player';
+    updateState(
+      (prev) => ({
+        ...prev,
+        matches: prev.matches.map((m) => {
+          if (m.id !== matchId) return m;
+          return {
+            ...m,
+            updatedBy: prev.activeUserName,
+            entries: m.entries.map((entry) => {
+              if (entry.playerId !== playerId) return entry;
+              const nextFee =
+                customFeeAmount !== undefined
+                  ? Math.max(0, Math.round(customFeeAmount))
+                  : entry.feeAmount;
+              const isPaid = safeAmount >= nextFee;
+              let nextPayments: { amount: number; holderId: string; date: string }[] = [];
+              if (safeAmount > 0) {
+                const prevPayments =
+                  entry.payments && entry.payments.length > 0
+                    ? entry.payments
+                    : entry.paidAmount > 0 && entry.paidToHolderId
+                    ? [
+                        {
+                          amount: entry.paidAmount,
+                          holderId: entry.paidToHolderId,
+                          date: entry.paidAt || today,
+                        },
+                      ]
+                    : [];
+                if (safeAmount > entry.paidAmount && prevPayments.length > 0) {
+                  const delta = safeAmount - entry.paidAmount;
+                  nextPayments = [
+                    ...prevPayments,
+                    { amount: delta, holderId, date: today },
+                  ];
+                } else {
+                  nextPayments = [{ amount: safeAmount, holderId, date: today }];
+                }
               }
-            }
-            return {
-              ...entry,
-              feeAmount: nextFee,
-              paidAmount: safeAmount,
-              status: isPaid ? 'paid' : safeAmount > 0 ? 'partial' : 'unpaid',
-              paidToHolderId: safeAmount > 0 ? holderId : undefined,
-              paidAt: safeAmount > 0 ? today : undefined,
-              payments: nextPayments,
-            };
-          }),
-        };
+              return {
+                ...entry,
+                feeAmount: nextFee,
+                paidAmount: safeAmount,
+                status: isPaid ? 'paid' : safeAmount > 0 ? 'partial' : 'unpaid',
+                paidToHolderId: safeAmount > 0 ? holderId : undefined,
+                paidAt: safeAmount > 0 ? today : undefined,
+                payments: nextPayments,
+              };
+            }),
+          };
+        }),
       }),
-    }));
+      {
+        action: safeAmount > 0 ? 'Match Fee Collected' : 'Fee Reset',
+        detail: pName,
+        amount: safeAmount,
+        accent: safeAmount > 0 ? 'green' : 'amber',
+      }
+    );
     notify(
       safeAmount > 0
         ? `${formatCurrency(safeAmount, state.currency)} saved`
@@ -842,10 +1270,17 @@ export function App() {
         status: 'unpaid',
       })),
     };
-    updateState((prev) => ({
-      ...prev,
-      matches: [newMatch, ...prev.matches],
-    }));
+    updateState(
+      (prev) => ({
+        ...prev,
+        matches: [newMatch, ...prev.matches],
+      }),
+      {
+        action: 'Match Created',
+        detail: `${payload.title} (${payload.selectedPlayerIds.length} players)`,
+        accent: 'sky',
+      }
+    );
     setSelectedMatchId(newId);
     setTab('matches');
     setShowNewMatchModal(false);
@@ -923,22 +1358,29 @@ export function App() {
     isFriend: boolean;
   }) => {
     const color = AVATAR_COLORS[state.players.length % AVATAR_COLORS.length];
-    updateState((prev) => ({
-      ...prev,
-      players: [
-        {
-          id: makeId('p'),
-          name: payload.name,
-          nickname: payload.nickname || undefined,
-          type: payload.type,
-          role: payload.role,
-          avatarColor: color,
-          isFriend: payload.isFriend,
-          joinedAt: new Date().toISOString().slice(0, 10),
-        },
-        ...prev.players,
-      ],
-    }));
+    updateState(
+      (prev) => ({
+        ...prev,
+        players: [
+          {
+            id: makeId('p'),
+            name: payload.name,
+            nickname: payload.nickname || undefined,
+            type: payload.type,
+            role: payload.role,
+            avatarColor: color,
+            isFriend: payload.isFriend,
+            joinedAt: new Date().toISOString().slice(0, 10),
+          },
+          ...prev.players,
+        ],
+      }),
+      {
+        action: 'Player Added',
+        detail: `${payload.name} (${payload.type})`,
+        accent: 'green',
+      }
+    );
     notify(`${payload.name} added`);
   };
 
@@ -1022,6 +1464,10 @@ export function App() {
     date: string;
     note: string;
   }) => {
+    if (!canAddExpenses) {
+      notify('Admin ne Kharcha permission off rakhi hai');
+      return;
+    }
     const holderBalance =
       computeHolderSummaries(state).find(
         (h) => h.holder.id === payload.paidFromHolderId
@@ -1032,27 +1478,123 @@ export function App() {
       );
       return;
     }
-    updateState((prev) => ({
-      ...prev,
-      expenses: [
+    if (!isAdminUser && state.requireExpenseApproval) {
+      const pendingItem: PendingExpenseRequest = {
+        id: makeId('pe'),
+        title: payload.title,
+        category: payload.category,
+        amount: payload.amount,
+        paidTo: payload.paidTo,
+        paidFromHolderId: payload.paidFromHolderId,
+        matchId: payload.matchId,
+        date: payload.date,
+        requestedUserId: authUser?.id,
+        requestedBy: state.activeUserName || 'Member',
+        createdAt: new Date().toISOString(),
+      };
+      updateState(
+        (prev) => ({
+          ...prev,
+          pendingExpenses: [pendingItem, ...(prev.pendingExpenses ?? [])],
+        }),
         {
-          id: makeId('e'),
-          title: payload.title,
-          category: payload.category,
+          action: 'Kharcha Requested',
+          detail: `${payload.title} · awaiting Admin approval`,
           amount: payload.amount,
-          paidTo: payload.paidTo,
-          paidFromHolderId: payload.paidFromHolderId,
-          matchId: payload.matchId,
-          date: payload.date,
-          note: payload.note || undefined,
-          updatedBy: prev.activeUserName,
-          createdAt: new Date().toISOString(),
-        },
-        ...prev.expenses,
-      ],
-    }));
+          accent: 'amber',
+        }
+      );
+      setShowNewExpenseModal(false);
+      notify('Kharcha Admin approval ke liye Requests mein bhej diya!');
+      return;
+    }
+    updateState(
+      (prev) => ({
+        ...prev,
+        expenses: [
+          {
+            id: makeId('e'),
+            title: payload.title,
+            category: payload.category,
+            amount: payload.amount,
+            paidTo: payload.paidTo,
+            paidFromHolderId: payload.paidFromHolderId,
+            matchId: payload.matchId,
+            date: payload.date,
+            note: payload.note || undefined,
+            updatedBy: prev.activeUserName,
+            createdAt: new Date().toISOString(),
+          },
+          ...prev.expenses,
+        ],
+      }),
+      {
+        action: 'Kharcha Added',
+        detail: `${payload.title} · ${payload.paidTo}`,
+        amount: payload.amount,
+        accent: 'coral',
+      }
+    );
     setShowNewExpenseModal(false);
     notify('Expense saved');
+  };
+
+  const handleApprovePendingExpense = (reqId: string) => {
+    const req = (state.pendingExpenses ?? []).find((r) => r.id === reqId);
+    if (!req) return;
+    const holderBalance =
+      computeHolderSummaries(state).find((h) => h.holder.id === req.paidFromHolderId)
+        ?.balance ?? 0;
+    if (req.amount > holderBalance) {
+      notify(`Wallet mein sirf ${formatCurrency(holderBalance, state.currency)} hain`);
+      return;
+    }
+    updateState(
+      (prev) => ({
+        ...prev,
+        pendingExpenses: (prev.pendingExpenses ?? []).filter((r) => r.id !== reqId),
+        expenses: [
+          {
+            id: makeId('e'),
+            title: req.title,
+            category: req.category,
+            amount: req.amount,
+            paidTo: req.paidTo,
+            paidFromHolderId: req.paidFromHolderId,
+            matchId: req.matchId,
+            date: req.date,
+            updatedBy: req.requestedBy,
+            createdAt: new Date().toISOString(),
+          },
+          ...prev.expenses,
+        ],
+      }),
+      {
+        action: 'Kharcha Approved',
+        detail: `${req.title} (by ${req.requestedBy})`,
+        amount: req.amount,
+        accent: 'green',
+      }
+    );
+    notify(`Approved: ${req.title}`);
+  };
+
+  const handleRejectPendingExpense = (reqId: string) => {
+    const req = (state.pendingExpenses ?? []).find((r) => r.id === reqId);
+    if (!req) return;
+    updateState(
+      (prev) => ({
+        ...prev,
+        pendingExpenses: (prev.pendingExpenses ?? []).filter((r) => r.id !== reqId),
+      }),
+      {
+        action: 'Kharcha Rejected',
+        detail: `${req.title} (by ${req.requestedBy})`,
+        amount: req.amount,
+        accent: 'coral',
+      }
+    );
+    notify(`Rejected: ${req.title}`);
   };
 
   const handleAddMoney = (payload: {
@@ -1061,21 +1603,31 @@ export function App() {
     note: string;
     date: string;
   }) => {
-    updateState((prev) => ({
-      ...prev,
-      deposits: [
-        {
-          id: makeId('d'),
-          holderId: payload.holderId,
-          amount: payload.amount,
-          note: payload.note,
-          date: payload.date,
-          updatedBy: prev.activeUserName,
-          createdAt: new Date().toISOString(),
-        },
-        ...(prev.deposits ?? []),
-      ],
-    }));
+    const hName =
+      state.holders.find((h) => h.id === payload.holderId)?.name || 'Wallet';
+    updateState(
+      (prev) => ({
+        ...prev,
+        deposits: [
+          {
+            id: makeId('d'),
+            holderId: payload.holderId,
+            amount: payload.amount,
+            note: payload.note,
+            date: payload.date,
+            updatedBy: prev.activeUserName,
+            createdAt: new Date().toISOString(),
+          },
+          ...(prev.deposits ?? []),
+        ],
+      }),
+      {
+        action: 'Money Added',
+        detail: hName,
+        amount: payload.amount,
+        accent: 'green',
+      }
+    );
     setAddMoneyHolderId(null);
     notify(`${formatCurrency(payload.amount, state.currency)} added`);
   };
@@ -1097,22 +1649,34 @@ export function App() {
       );
       return;
     }
-    updateState((prev) => ({
-      ...prev,
-      transfers: [
-        {
-          id: makeId('t'),
-          fromHolderId: payload.fromHolderId,
-          toHolderId: payload.toHolderId,
-          amount: payload.amount,
-          note: payload.note,
-          date: payload.date,
-          updatedBy: prev.activeUserName,
-          createdAt: new Date().toISOString(),
-        },
-        ...prev.transfers,
-      ],
-    }));
+    const fromName =
+      state.holders.find((h) => h.id === payload.fromHolderId)?.name || 'Wallet';
+    const toName =
+      state.holders.find((h) => h.id === payload.toHolderId)?.name || 'Wallet';
+    updateState(
+      (prev) => ({
+        ...prev,
+        transfers: [
+          {
+            id: makeId('t'),
+            fromHolderId: payload.fromHolderId,
+            toHolderId: payload.toHolderId,
+            amount: payload.amount,
+            note: payload.note,
+            date: payload.date,
+            updatedBy: prev.activeUserName,
+            createdAt: new Date().toISOString(),
+          },
+          ...prev.transfers,
+        ],
+      }),
+      {
+        action: 'Move Paisa',
+        detail: `${fromName} → ${toName}`,
+        amount: payload.amount,
+        accent: 'sky',
+      }
+    );
     setShowTransferModal(false);
     notify('Transfer saved');
   };
@@ -1154,88 +1718,109 @@ export function App() {
     }));
   };
 
-  // --- Gate: Show Onboarding or Strict Pending Screen When Not Approved/Active ---
-  if (!isShowcaseMode && session.mode !== 'active') {
-    return (
-      <>
-        <TeamOnboardingScreen
-          themeMode={state.themeMode}
-          onToggleTheme={toggleThemeOnly}
-          prefilledCode={prefilledCode}
-          pendingInfo={
-            session.mode === 'pending' || session.mode === 'rejected'
-              ? {
-                  mode: session.mode,
-                  teamCode: session.teamCode,
-                  teamName: session.teamName,
-                  memberName: session.memberName,
-                }
-              : null
-          }
-          onCreateTeam={handleCreateNewTeam}
-          onJoinTeam={handleJoinExistingTeam}
-          onAdminLogin={handleAdminPinLogin}
-          onRefreshPending={async () => {
-            const res = await checkMyMembershipStatus(session.teamCode, deviceId);
-            if (res.status === 'approved') {
-              const pulled = await pullTeamFromSupabase(session.teamCode);
-              if (pulled.state) {
-                const nextSess: TeamSession = {
-                  mode: 'active',
-                  teamCode: session.teamCode,
-                  teamName: pulled.state.teamName,
-                  memberName: res.memberName || session.memberName,
-                  role: res.role,
-                };
-                saveTeamSession(nextSess);
-                setSession(nextSess);
-                lastRemoteStampRef.current = pulled.state.updatedAt;
-                setState((prev) => ({
-                  ...pulled.state!,
-                  themeMode: prev.themeMode,
-                  liteMotion: prev.liteMotion,
-                  activeUserRole: res.role,
-                  activeUserName: nextSess.memberName,
-                }));
-                setSelectedMatchId(pulled.state.matches[0]?.id || null);
-                notify(`Approved! Welcome to ${pulled.state.teamName}`);
-              }
-            } else if (res.status === 'rejected') {
-              const rej: TeamSession = { ...session, mode: 'rejected' };
-              saveTeamSession(rej);
-              setSession(rej);
-              notify('Request was rejected by Admin');
-            } else {
-              notify('Still waiting for Admin approval...');
-            }
-          }}
-          onCancelPending={() => {
-            clearTeamSession();
-            setSession({
-              mode: 'unset',
-              teamCode: '',
-              teamName: '',
-              memberName: '',
-              role: 'viewer',
-            });
-          }}
-        />
-        {toast && (
-          <div className="toast-banner" role="status">
-            <CheckCircle2 size={16} style={{ color: 'var(--accent-green)', flexShrink: 0 }} />
-            <span>{toast}</span>
-          </div>
-        )}
-      </>
-    );
-  }
+  const isTeamActive = isShowcaseMode || session.mode === 'active';
+
+  const handleRefreshPendingStatus = async () => {
+    if (!session.teamCode) return;
+    const res = await checkMyMembershipStatus(session.teamCode, deviceId, authUser?.id);
+    if (res.status === 'approved') {
+      const pulled = await pullTeamFromSupabase(session.teamCode);
+      if (pulled.error || !pulled.state) {
+        notify(pulled.error || 'Approved! Team data load karne ke liye Refresh dabayein.');
+        return;
+      }
+      const nextSess: TeamSession = {
+        mode: 'active',
+        teamCode: session.teamCode,
+        teamName: pulled.state.teamName,
+        memberName: res.memberName || session.memberName,
+        role: res.role,
+      };
+      hasInitialCloudPullRef.current = true;
+      dirtyLocalRef.current = false;
+      lastRemoteStampRef.current = pulled.state.updatedAt;
+      saveTeamSession(nextSess);
+      setSession(nextSess);
+      setState((prev) => ({
+        ...pulled.state!,
+        themeMode: prev.themeMode,
+        liteMotion: prev.liteMotion,
+        activeUserRole: res.role,
+        activeUserName: nextSess.memberName,
+      }));
+      setSelectedMatchId(pulled.state.matches[0]?.id || null);
+      setCloudStatus('connected');
+      notify(`Approved! Welcome to ${pulled.state.teamName}`);
+    } else if (res.status === 'rejected') {
+      const rej: TeamSession = { ...session, mode: 'rejected' };
+      saveTeamSession(rej);
+      setSession(rej);
+      notify('Request was rejected by Admin');
+    } else {
+      notify('Still waiting for Admin approval...');
+    }
+  };
+
+  const handleLeaveOrResetSession = () => {
+    clearTeamSession();
+    hasInitialCloudPullRef.current = false;
+    dirtyLocalRef.current = false;
+    lastRemoteStampRef.current = '';
+    lastLocalMutationStampRef.current = '';
+    // Rotate local deviceId when leaving so if user tests Join Team on the same browser it submits a fresh pending request
+    setDeviceId(rotateDeviceId());
+    setSession({
+      mode: 'unset',
+      teamCode: '',
+      teamName: '',
+      memberName: '',
+      role: 'viewer',
+    });
+    setState((prev) => ({
+      ...createFreshTeamState(),
+      themeMode: prev.themeMode,
+      liteMotion: prev.liteMotion,
+    }));
+    setSelectedMatchId(null);
+    setPinUnlocked(false);
+    setTab('team');
+  };
+
+  const handleRefreshTeamRequests = async () => {
+    if (!state.teamCode || isShowcaseMode) return;
+    const res = await pullTeamFromSupabase(state.teamCode);
+    if (res.error || !res.state) {
+      if (res.error) notify(res.error);
+      return;
+    }
+    hasInitialCloudPullRef.current = true;
+    dirtyLocalRef.current = false;
+    lastRemoteStampRef.current = res.state.updatedAt;
+    setCloudStatus('connected');
+    setState((prev) => ({
+      ...res.state!,
+      chatMessages: mergeUniqueChatMessages(
+        prev.chatMessages ?? [],
+        res.state!.chatMessages ?? []
+      ),
+      themeMode: prev.themeMode,
+      liteMotion: prev.liteMotion,
+      activeUserRole: prev.activeUserRole,
+      activeUserName: prev.activeUserName,
+    }));
+  };
 
   const navItems: { key: TabKey; label: string; icon: typeof Home; badge?: number }[] = [
     { key: 'home', label: 'Home', icon: Home },
     { key: 'matches', label: 'Matches', icon: CalendarDays },
     { key: 'players', label: 'Squad', icon: Users },
     { key: 'finance', label: 'Paisa', icon: Wallet },
-    { key: 'team', label: 'Team', icon: Shield, badge: pendingRequestsCount },
+    {
+      key: 'team',
+      label: 'Team',
+      icon: Shield,
+      badge: isTeamActive ? pendingRequestsCount : 0,
+    },
   ];
 
   return (
@@ -1246,32 +1831,87 @@ export function App() {
           <div className="brand-lockup">
             <PitchBrandIcon size={36} />
             <div className="brand-text">
-              <div className="brand-title">{state.teamName}</div>
+              <div className="brand-title">
+                {isTeamActive ? state.teamName : 'Match Wallet'}
+              </div>
               <div className="brand-sub">
-                <span style={{ color: 'var(--accent-green)', fontWeight: 700 }}>
-                  {formatCurrency(totals.currentVaultBalance, state.currency)}
-                </span>
+                {isTeamActive ? (
+                  <span title={cloudStatus === 'connected' ? 'Live Cloud Sync' : 'Local / Syncing'}>
+                    <span
+                      style={{
+                        width: 6,
+                        height: 6,
+                        padding: 0,
+                        border: 'none',
+                        borderRadius: '50%',
+                        backgroundColor:
+                          cloudStatus === 'connected'
+                            ? 'var(--fill-green)'
+                            : 'var(--fill-amber)',
+                      }}
+                    />
+                    {formatCurrency(totals.currentVaultBalance, state.currency)}
+                    {cloudStatus === 'connected' ? ' · Live' : ''}
+                  </span>
+                ) : (
+                  <span style={{ color: 'var(--text-secondary)', fontSize: 12 }}>
+                    {session.mode === 'pending'
+                      ? 'Pending Approval'
+                      : 'Create or Join Team'}
+                  </span>
+                )}
               </div>
             </div>
           </div>
 
           <div className="top-actions">
-            {cloudStatus === 'connected' && (
-              <span className="badge badge-green" title="Supabase Live Sync Active">
-                <Cloud size={12} /> Live
-              </span>
-            )}
-            {state.activeUserRole === 'cashier' && (
+            {isTeamActive && state.activeUserRole === 'cashier' && (
               <span className="badge badge-sky">
-                <Edit3 size={12} /> Free Hand
+                <Edit3 size={12} /> Editor
               </span>
             )}
-            {state.activeUserRole === 'viewer' && (
+            {isTeamActive && state.activeUserRole === 'viewer' && (
               <span className="badge badge-sky">
-                <Eye size={12} /> View Only
+                <Eye size={12} /> View
               </span>
             )}
-            {state.ownerPin && state.activeUserRole === 'admin' && (
+            {isTeamActive && (
+              <button
+                type="button"
+                className="btn btn-icon"
+                title="Search (Ctrl+K)"
+                aria-label="Global Search"
+                onClick={() => setShowSearchModal(true)}
+              >
+                <Search size={17} />
+              </button>
+            )}
+            {isTeamActive && (
+              <button
+                type="button"
+                className="btn btn-icon"
+                style={{ position: 'relative' }}
+                title="Notifications"
+                aria-label="Notifications"
+                onClick={() => setShowNotificationsModal(true)}
+              >
+                <Bell size={17} />
+                {(notifications.some((n) => !n.read) || pendingRequestsCount > 0) && (
+                  <span
+                    style={{
+                      position: 'absolute',
+                      top: 7,
+                      right: 7,
+                      width: 8,
+                      height: 8,
+                      borderRadius: '50%',
+                      backgroundColor: '#f43f5e',
+                    }}
+                  />
+                )}
+              </button>
+            )}
+            {isTeamActive && hasAdminPin && state.activeUserRole === 'admin' && (
               <button
                 type="button"
                 className="btn btn-icon"
@@ -1335,19 +1975,56 @@ export function App() {
 
       {/* Main Content */}
       <main className="app-container">
+        {!isTeamActive && tab !== 'team' ? (
+          <PreTeamGuide
+            tab={tab}
+            session={session}
+            authUser={authUser}
+            onOpenTeam={() => setTab('team')}
+          />
+        ) : isInitialCloudLoading && tab !== 'team' ? (
+          <DashboardSkeleton />
+        ) : (
+          <>
         {tab === 'home' && (
           <OverviewTab
             state={state}
             canEdit={canEdit}
             onNavigate={(nextTab) => setTab(nextTab)}
-            onOpenNewMatch={() => setShowNewMatchModal(true)}
-            onOpenNewExpense={() => setShowNewExpenseModal(true)}
-            onOpenTransfer={() => setShowTransferModal(true)}
-            onOpenSettlePlayer={(pid) => setSettlePlayerId(pid)}
+            onOpenNewMatch={() => {
+              if (!canCollectFees) {
+                notify('Admin ne Match/Fees permission off rakhi hai');
+                return;
+              }
+              setShowNewMatchModal(true);
+            }}
+            onOpenNewExpense={() => {
+              if (!canAddExpenses) {
+                notify('Admin ne Kharcha permission off rakhi hai');
+                return;
+              }
+              setShowNewExpenseModal(true);
+            }}
+            onOpenTransfer={() => {
+              if (!canAddExpenses) {
+                notify('Admin ne Paisa permission off rakhi hai');
+                return;
+              }
+              setShowTransferModal(true);
+            }}
+            onOpenSettlePlayer={(pid) => {
+              if (!canCollectFees) {
+                notify('Admin ne Fees permission off rakhi hai');
+                return;
+              }
+              setSettlePlayerId(pid);
+            }}
             onOpenMatchDetail={(mid) => {
               setSelectedMatchId(mid);
               setTab('matches');
             }}
+            onOpenExport={() => setShowExportModal(true)}
+            onOpenActivityLogs={() => setShowLogsModal(true)}
             onShareWhatsApp={handleShareWhatsApp}
           />
         )}
@@ -1355,38 +2032,68 @@ export function App() {
         {tab === 'matches' && (
           <MatchesTab
             state={state}
-            canEdit={canEdit}
+            canEdit={canCollectFees}
             selectedMatchId={selectedMatchId}
             onSelectMatch={setSelectedMatchId}
             onOpenNewMatch={() => setShowNewMatchModal(true)}
             onTogglePlayerPayment={handleTogglePlayerPayment}
             onRemovePlayerFromMatch={(mid, pid) => {
-              updateState((prev) => ({
-                ...prev,
-                matches: prev.matches.map((m) =>
-                  m.id !== mid
-                    ? m
-                    : {
-                        ...m,
-                        entries: m.entries.filter(
-                          (e) => e.playerId !== pid || e.paidAmount > 0
-                        ),
-                      }
-                ),
-              }));
-              notify('Removed from match');
+              const prevMatches = state.matches;
+              updateState(
+                (prev) => ({
+                  ...prev,
+                  matches: prev.matches.map((m) =>
+                    m.id !== mid
+                      ? m
+                      : {
+                          ...m,
+                          entries: m.entries.filter(
+                            (e) => e.playerId !== pid || e.paidAmount > 0
+                          ),
+                        }
+                  ),
+                }),
+                {
+                  action: 'Removed from match',
+                  detail: 'Unpaid player entry removed',
+                  accent: 'amber',
+                }
+              );
+              notify('Removed from match', () => {
+                updateState((prev) => ({ ...prev, matches: prevMatches }));
+                notify('Restored!');
+              });
             }}
             onAddPlayerToMatch={handleAddPlayerToMatch}
             onQuickCreateGuestInMatch={handleQuickCreateGuestInMatch}
-            onDeleteMatch={(mid) =>
-              requireOwnerPin(() => {
-                updateState((prev) => ({
-                  ...prev,
-                  matches: prev.matches.filter((m) => m.id !== mid),
-                }));
-                notify('Match deleted');
-              })
-            }
+            onDeleteMatch={(mid) => {
+              const target = state.matches.find((m) => m.id === mid);
+              if (!target) return;
+              setConfirmState({
+                title: `Delete ${target.title}?`,
+                message: 'Match aur uski fee entries remove ho jayengi (Undo available).',
+                confirmLabel: 'Delete Match',
+                action: () =>
+                  requireOwnerPin(() => {
+                    const snapshot = state.matches;
+                    updateState(
+                      (prev) => ({
+                        ...prev,
+                        matches: prev.matches.filter((m) => m.id !== mid),
+                      }),
+                      {
+                        action: 'Match Deleted',
+                        detail: target.title,
+                        accent: 'coral',
+                      }
+                    );
+                    notify('Match deleted', () => {
+                      updateState((prev) => ({ ...prev, matches: snapshot }));
+                      notify('Match restored!');
+                    });
+                  }),
+              });
+            }}
             onShareWhatsApp={handleShareWhatsApp}
           />
         )}
@@ -1394,7 +2101,9 @@ export function App() {
         {tab === 'players' && (
           <PlayersTab
             state={state}
-            canEdit={canEdit}
+            canEdit={canManagePlayers}
+            activeUserName={state.activeUserName}
+            linkedPlayerId={myMemberRecord?.linkedPlayerId}
             onAddPlayer={handleAddPlayer}
             onTogglePlayerType={(pid) => {
               updateState((prev) => ({
@@ -1456,20 +2165,49 @@ export function App() {
         {tab === 'finance' && (
           <FinanceTab
             state={state}
-            canEdit={canEdit}
+            canEdit={canAddExpenses}
             onOpenNewExpense={() => setShowNewExpenseModal(true)}
             onOpenTransfer={() => setShowTransferModal(true)}
             onOpenAddMoney={(hid) => setAddMoneyHolderId(hid)}
             onAddHolder={handleAddHolder}
-            onDeleteHolder={(hid) =>
-              requireOwnerPin(() => {
-                updateState((prev) => ({
-                  ...prev,
-                  holders: prev.holders.filter((h) => h.id !== hid),
-                }));
-                notify('Wallet removed');
-              })
-            }
+            onDeleteHolder={(hid) => {
+              const target = state.holders.find((h) => h.id === hid);
+              if (!target) return;
+              const bal =
+                computeHolderSummaries(state).find(
+                  (h) => h.holder.id === hid
+                )?.balance ?? 0;
+              if (bal !== 0) {
+                notify(
+                  `Pehle is wallet ka Rs. ${bal.toLocaleString('en-PK')} balance transfer/zero karein`
+                );
+                return;
+              }
+              setConfirmState({
+                title: `Delete "${target.name}"?`,
+                message: 'Yeh wallet remove ho jayega.',
+                confirmLabel: 'Remove Wallet',
+                action: () =>
+                  requireOwnerPin(() => {
+                    const snapshot = state.holders;
+                    updateState(
+                      (prev) => ({
+                        ...prev,
+                        holders: prev.holders.filter((h) => h.id !== hid),
+                      }),
+                      {
+                        action: 'Wallet Removed',
+                        detail: target.name,
+                        accent: 'coral',
+                      }
+                    );
+                    notify('Wallet removed', () => {
+                      updateState((prev) => ({ ...prev, holders: snapshot }));
+                      notify('Wallet restored!');
+                    });
+                  }),
+              });
+            }}
             onDeleteDeposit={(did) => {
               const dep = (state.deposits ?? []).find((d) => d.id === did);
               if (!dep) return;
@@ -1481,11 +2219,23 @@ export function App() {
                 notify('Pehle is wallet ka kharcha/transfer adjust karein');
                 return;
               }
-              updateState((prev) => ({
-                ...prev,
-                deposits: (prev.deposits ?? []).filter((d) => d.id !== did),
-              }));
-              notify('Deposit removed');
+              const snapshot = state.deposits ?? [];
+              updateState(
+                (prev) => ({
+                  ...prev,
+                  deposits: (prev.deposits ?? []).filter((d) => d.id !== did),
+                }),
+                {
+                  action: 'Deposit Deleted',
+                  detail: dep.note || 'Added Money',
+                  amount: dep.amount,
+                  accent: 'coral',
+                }
+              );
+              notify('Deposit removed', () => {
+                updateState((prev) => ({ ...prev, deposits: snapshot }));
+                notify('Deposit restored!');
+              });
             }}
             onDeleteTransfer={(tid) => {
               const tr = state.transfers.find((t) => t.id === tid);
@@ -1498,11 +2248,23 @@ export function App() {
                 notify('Target wallet mein balance kam hai');
                 return;
               }
-              updateState((prev) => ({
-                ...prev,
-                transfers: prev.transfers.filter((t) => t.id !== tid),
-              }));
-              notify('Handover removed');
+              const snapshot = state.transfers;
+              updateState(
+                (prev) => ({
+                  ...prev,
+                  transfers: prev.transfers.filter((t) => t.id !== tid),
+                }),
+                {
+                  action: 'Handover Deleted',
+                  detail: tr.note || 'Wallet transfer',
+                  amount: tr.amount,
+                  accent: 'amber',
+                }
+              );
+              notify('Handover removed', () => {
+                updateState((prev) => ({ ...prev, transfers: snapshot }));
+                notify('Handover restored!');
+              });
             }}
             onEditExpense={(eid, payload) => {
               const orig = state.expenses.find((e) => e.id === eid);
@@ -1522,41 +2284,97 @@ export function App() {
                 );
                 return;
               }
-              updateState((prev) => ({
-                ...prev,
-                expenses: prev.expenses.map((e) =>
-                  e.id !== eid
-                    ? e
-                    : {
-                        ...e,
-                        title: payload.title,
-                        category: payload.category,
-                        amount: payload.amount,
-                        paidTo: payload.paidTo,
-                        paidFromHolderId: payload.paidFromHolderId,
-                        date: payload.date,
-                        updatedBy: prev.activeUserName,
-                      }
-                ),
-              }));
-              notify('Kharcha updated');
+              const snapshot = state.expenses;
+              updateState(
+                (prev) => ({
+                  ...prev,
+                  expenses: prev.expenses.map((e) =>
+                    e.id !== eid
+                      ? e
+                      : {
+                          ...e,
+                          title: payload.title,
+                          category: payload.category,
+                          amount: payload.amount,
+                          paidTo: payload.paidTo,
+                          paidFromHolderId: payload.paidFromHolderId,
+                          date: payload.date,
+                          updatedBy: prev.activeUserName,
+                        }
+                  ),
+                }),
+                {
+                  action: 'Kharcha Edited',
+                  detail: payload.title,
+                  amount: payload.amount,
+                  accent: 'sky',
+                }
+              );
+              notify('Kharcha updated', () => {
+                updateState((prev) => ({ ...prev, expenses: snapshot }));
+                notify('Edit undone!');
+              });
             }}
             onDeleteExpense={(eid) => {
-              updateState((prev) => ({
-                ...prev,
-                expenses: prev.expenses.filter((e) => e.id !== eid),
-              }));
-              notify('Expense removed');
+              const target = state.expenses.find((e) => e.id === eid);
+              if (!target) return;
+              const snapshot = state.expenses;
+              updateState(
+                (prev) => ({
+                  ...prev,
+                  expenses: prev.expenses.filter((e) => e.id !== eid),
+                }),
+                {
+                  action: 'Kharcha Deleted',
+                  detail: target.title,
+                  amount: target.amount,
+                  accent: 'coral',
+                }
+              );
+              notify(`"${target.title}" removed`, () => {
+                updateState((prev) => ({ ...prev, expenses: snapshot }));
+                notify('Kharcha restored!');
+              });
             }}
           />
+        )}
+          </>
         )}
 
         {tab === 'team' && (
           <TeamTab
-            key={state.teamCode}
+            key={`${session.mode}-${state.teamCode}`}
             state={state}
+            sessionMode={isShowcaseMode ? 'active' : session.mode}
+            authUser={authUser}
+            supabaseConfigured={true}
+            pendingMeta={
+              session.mode === 'pending' || session.mode === 'rejected'
+                ? {
+                    teamCode: session.teamCode,
+                    teamName: session.teamName,
+                    memberName: session.memberName,
+                  }
+                : undefined
+            }
+            prefilledCode={prefilledCode}
             currentDeviceId={deviceId}
             pinUnlocked={pinUnlocked}
+            onSignIn={signInWithEmailPassword}
+            onSignUp={signUpWithEmailPassword}
+            onVerifyOtp={verifyEmailSignupOtp}
+            onResendOtp={resendEmailSignupOtp}
+            onSignOut={async () => {
+              await signOutAuth();
+              setAuthUser(null);
+              notify('Cloud account signed out');
+            }}
+            onCreateTeam={handleCreateNewTeam}
+            onJoinTeam={handleJoinExistingTeam}
+            onAdminLogin={handleAdminPinLogin}
+            onRefreshPending={handleRefreshPendingStatus}
+            onRefreshTeamRequests={handleRefreshTeamRequests}
+            onCancelPendingOrLeaveTeam={handleLeaveOrResetSession}
             onRequestUnlockPin={() => {
               pendingPinActionRef.current = null;
               setShowPinModal(true);
@@ -1565,8 +2383,20 @@ export function App() {
               setPinUnlocked(false);
               notify('Admin PIN locked');
             }}
-            onSetOwnerPin={(pin) => {
-              updateState((prev) => ({ ...prev, ownerPin: pin }));
+            onSetOwnerPin={async (pin) => {
+              if (!isShowcaseMode && state.teamCode) {
+                const res = await setAdminPinInSupabase(state.teamCode, pin);
+                if (!res.ok) {
+                  notify(res.error || 'Could not update Admin PIN');
+                  return;
+                }
+              }
+              const nextHash = pin ? await hashAdminPin(pin) : undefined;
+              updateState((prev) => ({
+                ...prev,
+                hasAdminPin: Boolean(pin),
+                ownerPinHash: nextHash,
+              }));
               setPinUnlocked(Boolean(pin));
               notify(pin ? '4-Digit Admin PIN set!' : 'PIN removed');
             }}
@@ -1582,23 +2412,40 @@ export function App() {
                   : 'Auto-add to Squad turned off'
               );
             }}
+            onToggleRequireExpenseApproval={(enabled) => {
+              updateState((prev) => ({ ...prev, requireExpenseApproval: enabled }));
+              notify(
+                enabled
+                  ? 'Kharcha approval workflow ON'
+                  : 'Kharcha approval workflow OFF'
+              );
+            }}
             onApproveMember={handleApproveMember}
             onApproveAllPending={handleApproveAllPending}
             onRejectMember={handleRejectMember}
             onChangeMemberRole={(memberId, role) =>
               requireOwnerPin(() => {
                 const target = state.teamMembers.find((m) => m.id === memberId);
+                const nextPerms: MemberPermissions =
+                  role === 'cashier'
+                    ? target?.permissions ?? {
+                        collectFees: true,
+                        addExpenses: true,
+                        managePlayers: true,
+                      }
+                    : { collectFees: false, addExpenses: false, managePlayers: false };
                 updateState((prev) => ({
                   ...prev,
                   teamMembers: prev.teamMembers.map((m) =>
-                    m.id === memberId ? { ...m, role } : m
+                    m.id === memberId ? { ...m, role, permissions: nextPerms } : m
                   ),
                 }));
                 if (target) {
                   void syncMemberDecisionToTable({
                     teamCode: state.teamCode,
-                    deviceId: target.deviceId,
+                    userId: target.userId,
                     role,
+                    permissions: nextPerms,
                     status: 'approved',
                     linkedPlayerId: target.linkedPlayerId,
                   });
@@ -1608,6 +2455,25 @@ export function App() {
                 );
               })
             }
+            onUpdateMemberPermissions={(memberId, perms) => {
+              const target = state.teamMembers.find((m) => m.id === memberId);
+              if (!target) return;
+              updateState((prev) => ({
+                ...prev,
+                teamMembers: prev.teamMembers.map((m) =>
+                  m.id === memberId ? { ...m, permissions: perms } : m
+                ),
+              }));
+              void syncMemberDecisionToTable({
+                teamCode: state.teamCode,
+                userId: target.userId,
+                role: target.role,
+                permissions: perms,
+                status: 'approved',
+                linkedPlayerId: target.linkedPlayerId,
+              });
+              notify(`${target.name} permissions updated`);
+            }}
             onRemoveMember={(memberId) =>
               requireOwnerPin(() => {
                 const target = state.teamMembers.find((m) => m.id === memberId);
@@ -1620,7 +2486,7 @@ export function App() {
                 if (target) {
                   void syncMemberDecisionToTable({
                     teamCode: state.teamCode,
-                    deviceId: target.deviceId,
+                    userId: target.userId,
                     role: 'viewer',
                     status: 'removed',
                   });
@@ -1628,6 +2494,8 @@ export function App() {
                 notify('Teammate removed');
               })
             }
+            onApprovePendingExpense={handleApprovePendingExpense}
+            onRejectPendingExpense={handleRejectPendingExpense}
             onAddMemberToSquad={(member) => {
               updateState((prev) => {
                 const res = ensureMemberInPlayers(prev.players, member);
@@ -1647,12 +2515,15 @@ export function App() {
               const cleanText = text.trim();
               if (!cleanText) return;
               const meMember = state.teamMembers.find(
-                (m) => m.deviceId === deviceId
+                (m) =>
+                  (authUser?.id && m.userId === authUser.id) ||
+                  m.deviceId === deviceId
               );
               const newMsg: TeamChatMessage = {
                 id: `msg-${deviceId.slice(-6)}-${Date.now().toString(36)}-${Math.random()
                   .toString(36)
                   .slice(2, 6)}`,
+                senderUserId: authUser?.id,
                 senderDeviceId: deviceId,
                 senderName: meMember?.name || state.activeUserName || 'Player',
                 senderRole: state.activeUserRole,
@@ -1669,6 +2540,47 @@ export function App() {
               if (!isShowcaseMode && state.teamCode) {
                 void sendTeamChatMessageInSupabase(state.teamCode, newMsg);
               }
+            }}
+            onEditChatMessage={(messageId, nextText) => {
+              const clean = nextText.trim();
+              if (!clean) return;
+              const existing = (state.chatMessages ?? []).find((m) => m.id === messageId);
+              if (!existing) return;
+              const updatedMsg: TeamChatMessage = {
+                ...existing,
+                text: clean,
+                editedAt: new Date().toISOString(),
+              };
+              setState((prev) => ({
+                ...prev,
+                chatMessages: (prev.chatMessages ?? []).map((m) =>
+                  m.id === messageId ? updatedMsg : m
+                ),
+              }));
+              if (!isShowcaseMode && state.teamCode) {
+                void editTeamChatMessageInSupabase(state.teamCode, updatedMsg);
+              }
+            }}
+            onReportChatMessage={(messageId) => {
+              const existing = (state.chatMessages ?? []).find((m) => m.id === messageId);
+              if (!existing) return;
+              const reporterId = authUser?.id || deviceId;
+              const prevReports = existing.reportedBy ?? [];
+              if (prevReports.includes(reporterId)) return;
+              const updatedMsg: TeamChatMessage = {
+                ...existing,
+                reportedBy: [...prevReports, reporterId],
+              };
+              setState((prev) => ({
+                ...prev,
+                chatMessages: (prev.chatMessages ?? []).map((m) =>
+                  m.id === messageId ? updatedMsg : m
+                ),
+              }));
+              if (!isShowcaseMode && state.teamCode) {
+                void editTeamChatMessageInSupabase(state.teamCode, updatedMsg);
+              }
+              notify('Message Admin ko report kar diya gaya');
             }}
             onDeleteChatMessage={(messageId) => {
               setState((prev) => ({
@@ -1695,22 +2607,34 @@ export function App() {
                 notify('Team settings saved');
               })
             }
-            onOpenSwitchTeamModal={() => setShowSwitchTeamModal(true)}
             onStartFresh={() =>
-              requireOwnerPin(() => {
-                updateState((prev) => ({
-                  ...prev,
-                  holders: [],
-                  players: [],
-                  matches: [],
-                  expenses: [],
-                  transfers: [],
-                  deposits: [],
-                  chatMessages: [],
-                }));
-                setSelectedMatchId(null);
-                setTab('home');
-                notify('Team records reset');
+              setConfirmState({
+                title: 'Reset All Team Data?',
+                message: 'Tamam matches, wallets, players aur kharcha clear ho jayenge.',
+                confirmLabel: 'Reset All',
+                action: () =>
+                  requireOwnerPin(() => {
+                    updateState(
+                      (prev) => ({
+                        ...prev,
+                        holders: [],
+                        players: [],
+                        matches: [],
+                        expenses: [],
+                        transfers: [],
+                        deposits: [],
+                        chatMessages: [],
+                      }),
+                      {
+                        action: 'Team Records Reset',
+                        detail: state.teamName,
+                        accent: 'coral',
+                      }
+                    );
+                    setSelectedMatchId(null);
+                    setTab('home');
+                    notify('Team records reset');
+                  }),
               })
             }
             onNotify={notify}
@@ -1764,19 +2688,6 @@ export function App() {
       </nav>
 
       {/* Modals */}
-      {showSwitchTeamModal && (
-        <TeamOnboardingScreen
-          isModal
-          onCloseModal={() => setShowSwitchTeamModal(false)}
-          themeMode={state.themeMode}
-          onToggleTheme={toggleThemeOnly}
-          prefilledCode={prefilledCode}
-          onCreateTeam={handleCreateNewTeam}
-          onJoinTeam={handleJoinExistingTeam}
-          onAdminLogin={handleAdminPinLogin}
-        />
-      )}
-
       {showNewMatchModal && (
         <NewMatchModal
           state={state}
@@ -1810,9 +2721,24 @@ export function App() {
         />
       )}
 
-      {showPinModal && state.ownerPin && (
+      {showPinModal && hasAdminPin && (
         <PinUnlockModal
-          expectedPin={state.ownerPin}
+          onVerifyPin={async (enteredPin) => {
+            if (state.ownerPinHash) {
+              return verifyLocalPinWithRateLimit(enteredPin, state.ownerPinHash);
+            }
+            if (!isShowcaseMode && state.teamCode) {
+              const res = await verifyAdminPinInSupabase({
+                teamCode: state.teamCode,
+                pin: enteredPin,
+                deviceId,
+                adminName: state.activeUserName,
+                authUser,
+              });
+              return { ok: res.ok, error: res.error };
+            }
+            return { ok: false, error: 'PIN verify nahi ho saka.' };
+          }}
           onClose={() => {
             pendingPinActionRef.current = null;
             setShowPinModal(false);
@@ -1837,11 +2763,112 @@ export function App() {
         />
       )}
 
-      {/* Toast */}
+      {showSearchModal && (
+        <GlobalSearchModal
+          state={state}
+          onClose={() => setShowSearchModal(false)}
+          onJumpToTab={(targetTab, matchId) => {
+            if (matchId) setSelectedMatchId(matchId);
+            setTab(targetTab);
+          }}
+        />
+      )}
+
+      {showNotificationsModal && (
+        <NotificationsModal
+          notifications={notifications}
+          pushEnabled={pushEnabled}
+          onEnablePush={async () => {
+            if (!('Notification' in window)) {
+              notify('Push notifications unsupported on this browser');
+              return;
+            }
+            const perm = await window.Notification.requestPermission();
+            const granted = perm === 'granted';
+            setPushEnabled(granted);
+            notify(granted ? 'Push notifications enabled!' : 'Permission denied');
+          }}
+          onMarkAllRead={() =>
+            setNotifications((prev) => prev.map((n) => ({ ...n, read: true })))
+          }
+          onClearAll={() => setNotifications([])}
+          onJumpToTab={(targetTab) => setTab(targetTab)}
+          onClose={() => setShowNotificationsModal(false)}
+        />
+      )}
+
+      {showLogsModal && (
+        <ActivityLogsModal
+          state={state}
+          onClose={() => setShowLogsModal(false)}
+        />
+      )}
+
+      {showExportModal && (
+        <ExportReportsModal
+          state={state}
+          canRestore={isAdminUser}
+          onRestoreBackup={(imported) => {
+            requireOwnerPin(() => {
+              updateState(
+                (prev) => ({
+                  ...prev,
+                  teamName: imported.teamName || prev.teamName,
+                  defaultMatchFee: imported.defaultMatchFee || prev.defaultMatchFee,
+                  players: imported.players || [],
+                  holders: imported.holders || [],
+                  matches: imported.matches || [],
+                  expenses: imported.expenses || [],
+                  transfers: imported.transfers || [],
+                  deposits: imported.deposits || [],
+                }),
+                {
+                  action: 'Backup Restored',
+                  detail: imported.teamName || state.teamName,
+                  accent: 'sky',
+                }
+              );
+              notify('Backup JSON successfully restored!');
+            });
+          }}
+          onNotify={(msg) => notify(msg)}
+          onClose={() => setShowExportModal(false)}
+        />
+      )}
+
+      {confirmState && (
+        <ConfirmDialog
+          title={confirmState.title}
+          message={confirmState.message}
+          confirmLabel={confirmState.confirmLabel}
+          onCancel={() => setConfirmState(null)}
+          onConfirm={() => {
+            const act = confirmState.action;
+            setConfirmState(null);
+            act();
+          }}
+        />
+      )}
+
+      {/* Global Toast + Undo Action */}
       {toast && (
         <div className="toast-banner" role="status">
           <CheckCircle2 size={16} style={{ color: 'var(--accent-green)', flexShrink: 0 }} />
-          <span>{toast}</span>
+          <span>{toast.message}</span>
+          {toast.onUndo && (
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              style={{ minHeight: 28, padding: '0 10px', marginLeft: 4, fontSize: 12 }}
+              onClick={() => {
+                const fn = toast.onUndo;
+                setToast(null);
+                if (fn) fn();
+              }}
+            >
+              <RotateCcw size={12} /> Undo
+            </button>
+          )}
         </div>
       )}
     </div>

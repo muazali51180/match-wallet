@@ -7,6 +7,7 @@ import {
   Plus,
   PlusCircle,
   Receipt,
+  Search,
   Trash2,
   Wallet,
   X,
@@ -23,6 +24,8 @@ import {
   formatCurrency,
   formatShortDate,
 } from '../utils/calculations';
+import { EmptyIllustration } from './ModernIllustrations';
+import { WaveDecor } from './WaveDecor';
 
 interface FinanceTabProps {
   state: TeamState;
@@ -67,6 +70,8 @@ export const FinanceTab: React.FC<FinanceTabProps> = ({
   onDeleteExpense,
 }) => {
   const [catFilter, setCatFilter] = useState<'all' | ExpenseCategory>('all');
+  const [expenseQuery, setExpenseQuery] = useState('');
+  const [expenseSort, setExpenseSort] = useState<'newest' | 'highest'>('newest');
   const [showAddHolder, setShowAddHolder] = useState(false);
   const [editingExpense, setEditingExpense] = useState<ExpenseRecord | null>(null);
 
@@ -75,7 +80,19 @@ export const FinanceTab: React.FC<FinanceTabProps> = ({
 
   const sortedExpenses = [...state.expenses]
     .filter((e) => (catFilter === 'all' ? true : e.category === catFilter))
-    .sort((a, b) => b.date.localeCompare(a.date));
+    .filter((e) => {
+      const q = expenseQuery.trim().toLowerCase();
+      if (!q) return true;
+      return (
+        e.title.toLowerCase().includes(q) ||
+        e.paidTo.toLowerCase().includes(q)
+      );
+    })
+    .sort((a, b) =>
+      expenseSort === 'highest'
+        ? b.amount - a.amount
+        : b.date.localeCompare(a.date)
+    );
 
   const sortedTransfers = [...state.transfers].sort((a, b) =>
     b.date.localeCompare(a.date)
@@ -84,38 +101,66 @@ export const FinanceTab: React.FC<FinanceTabProps> = ({
   const totalBalance = holderSummaries.reduce((acc, h) => acc + h.balance, 0);
 
   return (
-    <div className="stack-lg">
-      {/* Wallets / Cash Holders */}
-      <section className="card stack-md anim-card stagger-1">
-        <div className="row-between" style={{ flexWrap: 'wrap' }}>
+    <div className="stack-lg view-enter">
+      {/* Hero Wallets Wave Banner */}
+      <section className="hero-vault-card stack-sm anim-card stagger-1">
+        <WaveDecor variant="hero" />
+        <div className="row-between" style={{ alignItems: 'flex-start', flexWrap: 'wrap', gap: 10 }}>
           <div>
-            <h1 className="page-title">💰 Wallets</h1>
-            <p style={{ fontSize: 12.5, color: 'var(--accent-green)', fontWeight: 700 }}>
-              Total: {formatCurrency(totalBalance, state.currency)}
+            <span className="badge badge-green">Cash &amp; Online</span>
+            <p className="hero-label" style={{ marginTop: 6 }}>Total Team Balance</p>
+            <p
+              className="tabular-nums font-display"
+              style={{
+                fontSize: 'clamp(28px, 7vw, 38px)',
+                fontWeight: 800,
+                lineHeight: 1.1,
+                color: totalBalance >= 0 ? '#ffffff' : 'var(--accent-coral)',
+              }}
+            >
+              {formatCurrency(totalBalance, state.currency)}
             </p>
           </div>
           {canEdit && (
-            <div className="row-wrap">
-              {totalBalance > 0 && state.holders.length >= 2 && (
-                <button type="button" className="btn btn-sky btn-sm" onClick={onOpenTransfer}>
-                  <ArrowRightLeft size={15} /> Move Paisa
-                </button>
-              )}
+            <div className="row-wrap" style={{ gap: 6 }}>
               <button
                 type="button"
-                className="btn btn-ghost btn-sm"
+                className="wave-cta-pill"
+                style={{ minHeight: 36, minWidth: 96, padding: '0 13px', fontSize: 12.5 }}
                 onClick={() => setShowAddHolder(true)}
               >
-                <Plus size={15} /> Wallet
+                <Plus size={14} /> Wallet
               </button>
+              {totalBalance > 0 && state.holders.length >= 2 && (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  style={{
+                    backgroundColor: 'rgba(255,255,255,0.14)',
+                    borderColor: 'rgba(255,255,255,0.22)',
+                    color: '#ffffff',
+                    minHeight: 36,
+                  }}
+                  onClick={onOpenTransfer}
+                >
+                  <ArrowRightLeft size={14} /> Move
+                </button>
+              )}
             </div>
           )}
         </div>
+      </section>
+
+      {/* Wallets / Cash Holders Section */}
+      <section className="stack-sm anim-card stagger-2">
 
         {holderSummaries.length === 0 ? (
-          <div className="card-nested empty-state">
-            <div className="empty-emoji">👛</div>
-            <p style={{ fontSize: 14, fontWeight: 800 }}>No Wallets Yet</p>
+          <div className="list-surface empty-state">
+            <EmptyIllustration kind="wallet" />
+            <p style={{ fontSize: 14, fontWeight: 800, marginTop: 6 }}>No Wallets Yet</p>
+            <p style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 2 }}>
+              Cash ya online wallet banayein taake team balance track ho sake.
+            </p>
             {canEdit && (
               <button
                 type="button"
@@ -137,14 +182,14 @@ export const FinanceTab: React.FC<FinanceTabProps> = ({
                 hs.transfersIn === 0 &&
                 hs.transfersOut === 0;
               return (
-                <div key={hs.holder.id} className="card-nested stack-sm">
+                <div key={hs.holder.id} className="card-compact stack-sm">
                   <div className="row-between">
                     <span
                       className="badge"
                       style={{
-                        backgroundColor: 'var(--bg-surface)',
+                        backgroundColor: 'var(--bg-surface-2)',
                         color: 'var(--text-primary)',
-                        border: '1px solid var(--border-card)',
+                        border: '1px solid var(--border-subtle)',
                       }}
                     >
                       <span
@@ -153,7 +198,6 @@ export const FinanceTab: React.FC<FinanceTabProps> = ({
                           height: 8,
                           borderRadius: '50%',
                           backgroundColor: hs.holder.color,
-                          boxShadow: '0 0 0 1px rgba(0,0,0,0.12)',
                         }}
                       />
                       <Wallet size={12} /> {hs.holder.holderType.toUpperCase()}
@@ -220,18 +264,18 @@ export const FinanceTab: React.FC<FinanceTabProps> = ({
         )}
 
         {(state.deposits ?? []).length > 0 && (
-          <div className="stack-sm">
-            <p style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-secondary)' }}>
+          <div className="stack-xs">
+            <p style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-secondary)', paddingLeft: 2 }}>
               Added Money
             </p>
-            <div className="grid-cards-2">
+            <div className="list-surface">
               {[...(state.deposits ?? [])]
                 .sort((a, b) => b.date.localeCompare(a.date))
                 .slice(0, 6)
                 .map((dep) => (
-                  <div key={dep.id} className="card-nested row-between">
+                  <div key={dep.id} className="list-row">
                     <div style={{ minWidth: 0 }}>
-                      <p style={{ fontSize: 13, fontWeight: 700 }}>
+                      <p style={{ fontSize: 13.5, fontWeight: 700 }}>
                         {holderMap.get(dep.holderId)?.name || 'Wallet'}
                       </p>
                       <p style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
@@ -262,15 +306,15 @@ export const FinanceTab: React.FC<FinanceTabProps> = ({
         )}
 
         {sortedTransfers.length > 0 && (
-          <div className="stack-sm">
-            <p style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-secondary)' }}>
+          <div className="stack-xs">
+            <p style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-secondary)', paddingLeft: 2 }}>
               Handovers
             </p>
-            <div className="grid-cards-2">
+            <div className="list-surface">
               {sortedTransfers.slice(0, 6).map((tr) => (
-                <div key={tr.id} className="card-nested row-between">
+                <div key={tr.id} className="list-row">
                   <div style={{ minWidth: 0 }}>
-                    <p style={{ fontSize: 13, fontWeight: 700 }}>
+                    <p style={{ fontSize: 13.5, fontWeight: 700 }}>
                       {holderMap.get(tr.fromHolderId)?.name || 'Holder'} →{' '}
                       {holderMap.get(tr.toHolderId)?.name || 'Holder'}
                     </p>
@@ -301,15 +345,48 @@ export const FinanceTab: React.FC<FinanceTabProps> = ({
         )}
       </section>
 
-      {/* Expenses */}
-      <section className="card stack-md anim-card stagger-2">
-        <div className="row-between">
-          <h2 className="section-title">🧾 Kharcha</h2>
+      {/* Expenses — Search, Sort & Clean Hairline List */}
+      <section className="stack-sm anim-card stagger-2">
+        <div className="section-header">
+          <h2 className="section-title">Kharcha</h2>
           {canEdit && (
             <button type="button" className="btn btn-coral btn-sm" onClick={onOpenNewExpense}>
               <Receipt size={15} /> Add Kharcha
             </button>
           )}
+        </div>
+
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          <div style={{ position: 'relative', flex: 1 }}>
+            <Search
+              size={15}
+              style={{
+                position: 'absolute',
+                left: 12,
+                top: '50%',
+                transform: 'translateY(-50%)',
+                color: 'var(--text-muted)',
+                pointerEvents: 'none',
+              }}
+            />
+            <input
+              className="input"
+              style={{ paddingLeft: 36 }}
+              placeholder="Search kharcha..."
+              value={expenseQuery}
+              onChange={(e) => setExpenseQuery(e.target.value)}
+            />
+          </div>
+          <select
+            className="select"
+            style={{ width: 'auto', minWidth: 108, fontSize: 13 }}
+            aria-label="Sort expenses"
+            value={expenseSort}
+            onChange={(e) => setExpenseSort(e.target.value as 'newest' | 'highest')}
+          >
+            <option value="newest">Newest</option>
+            <option value="highest">Highest</option>
+          </select>
         </div>
 
         <div className="chip-bar">
@@ -333,48 +410,44 @@ export const FinanceTab: React.FC<FinanceTabProps> = ({
         </div>
 
         {sortedExpenses.length === 0 ? (
-          <div className="card-nested empty-state">
-            <div className="empty-emoji">🧾</div>
-            <p style={{ fontSize: 13.5, fontWeight: 800 }}>No expenses yet</p>
+          <div className="list-surface empty-state">
+            <EmptyIllustration kind="activity" />
+            <p style={{ fontSize: 13.5, fontWeight: 800, marginTop: 6 }}>
+              {expenseQuery.trim() ? 'No matching kharcha' : 'No expenses yet'}
+            </p>
+            <p style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 2 }}>
+              Hardball, ground fee, ya water kharcha yahan add karein.
+            </p>
           </div>
         ) : (
-          <div className="grid-cards-2">
+          <div className="list-surface">
             {sortedExpenses.map((exp) => {
               const meta = EXPENSE_CATEGORY_META[exp.category];
               const holder = holderMap.get(exp.paidFromHolderId);
               return (
-                <div key={exp.id} className="card-nested stack-sm">
+                <div key={exp.id} className="list-row-col">
                   <div className="row-between">
-                    <span
-                      className="badge"
-                      style={{
-                        backgroundColor: 'var(--bg-surface)',
-                        color: 'var(--text-primary)',
-                        border: '1px solid var(--border-card)',
-                      }}
-                    >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 9, minWidth: 0 }}>
                       <span
                         style={{
-                          width: 8,
-                          height: 8,
+                          width: 9,
+                          height: 9,
                           borderRadius: '50%',
                           backgroundColor: meta.color,
-                          boxShadow: '0 0 0 1px rgba(0,0,0,0.12)',
+                          flexShrink: 0,
                         }}
                       />
-                      {meta.label}
-                    </span>
+                      <div style={{ minWidth: 0 }}>
+                        <p style={{ fontSize: 14.5, fontWeight: 800 }}>{exp.title}</p>
+                        <p style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                          {meta.label} · To: {exp.paidTo} · {holder?.name || 'Cash'} ·{' '}
+                          {formatShortDate(exp.date)}
+                        </p>
+                      </div>
+                    </div>
                     <span className="badge badge-coral tabular-nums">
                       -{formatCurrency(exp.amount, state.currency)}
                     </span>
-                  </div>
-
-                  <div>
-                    <p style={{ fontSize: 15, fontWeight: 800 }}>{exp.title}</p>
-                    <p style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 2 }}>
-                      To: {exp.paidTo} · {holder?.name || 'Cash'} ·{' '}
-                      {formatShortDate(exp.date)}
-                    </p>
                   </div>
 
                   {canEdit && (
@@ -385,7 +458,7 @@ export const FinanceTab: React.FC<FinanceTabProps> = ({
                         aria-label={`Edit ${exp.title}`}
                         onClick={() => setEditingExpense(exp)}
                       >
-                        <Pencil size={13} />
+                        <Pencil size={13} /> Edit
                       </button>
                       <button
                         type="button"

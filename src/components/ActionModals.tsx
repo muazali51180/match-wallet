@@ -491,12 +491,13 @@ export const AddMoneyModal: React.FC<{
 };
 
 export const PinUnlockModal: React.FC<{
-  expectedPin: string;
+  onVerifyPin: (pin: string) => Promise<{ ok: boolean; error?: string }>;
   onClose: () => void;
   onUnlocked: () => void;
-}> = ({ expectedPin, onClose, onUnlocked }) => {
+}> = ({ onVerifyPin, onClose, onUnlocked }) => {
   const [pin, setPin] = useState('');
-  const [wrong, setWrong] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
 
   return (
     <div className="sheet-backdrop" onClick={onClose}>
@@ -504,7 +505,7 @@ export const PinUnlockModal: React.FC<{
         <div className="row-between">
           <h2 style={{ fontSize: 18, fontWeight: 800 }}>
             <Lock size={17} style={{ verticalAlign: 'text-bottom', marginRight: 6 }} />
-            Enter Owner PIN
+            Enter Admin PIN
           </h2>
           <button type="button" className="btn btn-icon" onClick={onClose}>
             <X size={18} />
@@ -513,13 +514,21 @@ export const PinUnlockModal: React.FC<{
 
         <form
           className="stack-md"
-          onSubmit={(e) => {
+          onSubmit={async (e) => {
             e.preventDefault();
-            if (pin.trim() === expectedPin) {
-              onUnlocked();
-            } else {
-              setWrong(true);
-              setPin('');
+            if (pin.length < 4 || busy) return;
+            setBusy(true);
+            setErrorMsg(null);
+            try {
+              const res = await onVerifyPin(pin.trim());
+              if (res.ok) {
+                onUnlocked();
+              } else {
+                setErrorMsg(res.error || 'Incorrect PIN. Try again.');
+                setPin('');
+              }
+            } finally {
+              setBusy(false);
             }
           }}
         >
@@ -535,7 +544,7 @@ export const PinUnlockModal: React.FC<{
               style={{ fontSize: 22, letterSpacing: '0.3em', textAlign: 'center' }}
               value={pin}
               onChange={(e) => {
-                setWrong(false);
+                setErrorMsg(null);
                 setPin(e.target.value.replace(/\D/g, '').slice(0, 4));
               }}
               autoFocus
@@ -543,19 +552,19 @@ export const PinUnlockModal: React.FC<{
             />
           </div>
 
-          {wrong && (
+          {errorMsg && (
             <p style={{ fontSize: 12.5, color: 'var(--accent-coral)', fontWeight: 700 }}>
-              Incorrect PIN. Try again.
+              {errorMsg}
             </p>
           )}
 
           <button
             type="submit"
             className="btn btn-primary"
-            style={{ width: '100%', opacity: pin.length < 4 ? 0.55 : 1 }}
-            disabled={pin.length < 4}
+            style={{ width: '100%', opacity: pin.length < 4 || busy ? 0.55 : 1 }}
+            disabled={pin.length < 4 || busy}
           >
-            Unlock
+            {busy ? 'Verifying...' : 'Unlock'}
           </button>
         </form>
       </div>

@@ -6,6 +6,7 @@ import {
   ChevronUp,
   MapPin,
   Plus,
+  Search,
   Share2,
   Trash2,
   UserPlus,
@@ -19,6 +20,8 @@ import {
   formatCurrency,
   formatShortDate,
 } from '../utils/calculations';
+import { EmptyIllustration } from './ModernIllustrations';
+import { WaveDecor } from './WaveDecor';
 
 interface MatchesTabProps {
   state: TeamState;
@@ -56,6 +59,8 @@ export const MatchesTab: React.FC<MatchesTabProps> = ({
   const [selectedHolderId, setSelectedHolderId] = useState<string>(
     state.holders[0]?.id || ''
   );
+  const [matchQuery, setMatchQuery] = useState('');
+  const [matchSort, setMatchSort] = useState<'newest' | 'unpaid' | 'collected'>('newest');
   const [guestName, setGuestName] = useState('');
   const [showAddExistingForMatch, setShowAddExistingForMatch] = useState<string | null>(
     null
@@ -69,23 +74,98 @@ export const MatchesTab: React.FC<MatchesTabProps> = ({
     ? selectedHolderId
     : state.holders[0]?.id || '';
 
-  const sortedMatches = [...state.matches].sort((a, b) =>
-    b.date.localeCompare(a.date)
-  );
+  const sortedMatches = [...state.matches]
+    .filter((m) => {
+      const q = matchQuery.trim().toLowerCase();
+      if (!q) return true;
+      return (
+        m.title.toLowerCase().includes(q) ||
+        m.ground.toLowerCase().includes(q) ||
+        (m.opponent || '').toLowerCase().includes(q)
+      );
+    })
+    .sort((a, b) => {
+      if (matchSort === 'unpaid') {
+        return computeMatchStats(b).pendingAmount - computeMatchStats(a).pendingAmount;
+      }
+      if (matchSort === 'collected') {
+        return computeMatchStats(b).collected - computeMatchStats(a).collected;
+      }
+      return b.date.localeCompare(a.date);
+    });
   const playerMap = new Map<string, Player>(state.players.map((p) => [p.id, p]));
   const holderMap = new Map(state.holders.map((h) => [h.id, h]));
 
   return (
-    <div className="stack-lg">
-      {/* Header Card */}
-      <div className="card stack-sm anim-card stagger-1">
+    <div className="stack-lg view-enter">
+      {/* Hero Matches Wave Banner */}
+      <section className="hero-vault-card stack-xs anim-card stagger-1">
+        <WaveDecor variant="hero" />
         <div className="row-between">
-          <h1 className="page-title">🏏 Matches</h1>
+          <div>
+            <span className="badge badge-green">Sunday Ledger</span>
+            <h1 className="page-title" style={{ fontSize: 22, marginTop: 4 }}>
+              Matches ({state.matches.length})
+            </h1>
+          </div>
           {canEdit && (
-            <button type="button" className="btn btn-primary btn-sm" onClick={onOpenNewMatch}>
-              <Plus size={16} /> New Match
+            <button
+              type="button"
+              className="wave-cta-pill"
+              style={{ minHeight: 38, minWidth: 118, padding: '0 14px', fontSize: 13 }}
+              onClick={onOpenNewMatch}
+            >
+              <Plus size={15} /> New Match
             </button>
           )}
+        </div>
+      </section>
+
+      {/* Search & Filter Surface */}
+      <div className="card-compact stack-sm anim-card stagger-2">
+        <div style={{ position: 'relative' }}>
+          <Search
+            size={16}
+            style={{
+              position: 'absolute',
+              left: 13,
+              top: '50%',
+              transform: 'translateY(-50%)',
+              color: 'var(--text-muted)',
+              pointerEvents: 'none',
+            }}
+          />
+          <input
+            className="input"
+            style={{ paddingLeft: 38 }}
+            placeholder="Search match or ground..."
+            value={matchQuery}
+            onChange={(e) => setMatchQuery(e.target.value)}
+          />
+        </div>
+
+        <div className="chip-bar">
+          <button
+            type="button"
+            className={`chip ${matchSort === 'newest' ? 'active' : ''}`}
+            onClick={() => setMatchSort('newest')}
+          >
+            Newest
+          </button>
+          <button
+            type="button"
+            className={`chip ${matchSort === 'unpaid' ? 'active' : ''}`}
+            onClick={() => setMatchSort('unpaid')}
+          >
+            Due First
+          </button>
+          <button
+            type="button"
+            className={`chip ${matchSort === 'collected' ? 'active' : ''}`}
+            onClick={() => setMatchSort('collected')}
+          >
+            Top Collected
+          </button>
         </div>
 
         {canEdit && state.holders.length > 0 && (
@@ -106,10 +186,17 @@ export const MatchesTab: React.FC<MatchesTabProps> = ({
 
       {/* Matches List */}
       {sortedMatches.length === 0 ? (
-        <div className="card empty-state anim-card stagger-2">
-          <div className="empty-emoji">🏏</div>
-          <p style={{ fontSize: 16, fontWeight: 800 }}>No Matches Yet</p>
-          {canEdit && (
+        <div className="list-surface empty-state anim-card stagger-2">
+          <EmptyIllustration kind="match" />
+          <p style={{ fontSize: 16, fontWeight: 800, marginTop: 8 }}>
+            {matchQuery.trim() ? 'No matching games' : 'No Matches Yet'}
+          </p>
+          <p style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginTop: 3 }}>
+            {matchQuery.trim()
+              ? 'Search clear kar ke tamam matches dekhein.'
+              : 'Naya Sunday match banayein aur players ki fee collection track karein.'}
+          </p>
+          {canEdit && !matchQuery.trim() && (
             <button
               type="button"
               className="btn btn-primary btn-sm"

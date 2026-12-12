@@ -4,6 +4,8 @@ import {
   ArrowUpRight,
   Calendar,
   CheckCircle2,
+  Download,
+  History,
   Plus,
   Receipt,
   Share2,
@@ -20,6 +22,8 @@ import {
   formatCurrency,
   formatShortDate,
 } from '../utils/calculations';
+import { EmptyIllustration } from './ModernIllustrations';
+import { WaveDecor } from './WaveDecor';
 
 function useCountUp(target: number, disabled: boolean): number {
   const [value, setValue] = useState(0);
@@ -61,6 +65,8 @@ interface OverviewTabProps {
   onOpenTransfer: () => void;
   onOpenSettlePlayer: (playerId: string) => void;
   onOpenMatchDetail: (matchId: string) => void;
+  onOpenExport: () => void;
+  onOpenActivityLogs: () => void;
   onShareWhatsApp: (match?: MatchRecord) => void;
 }
 
@@ -73,6 +79,8 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
   onOpenTransfer,
   onOpenSettlePlayer,
   onOpenMatchDetail,
+  onOpenExport,
+  onOpenActivityLogs,
   onShareWhatsApp,
 }) => {
   const totals = computeClubTotals(state);
@@ -87,9 +95,49 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
   const animatedBalance = useCountUp(totals.currentVaultBalance, state.liteMotion);
 
   return (
-    <div className="stack-lg">
-      {/* Hero Team Vault Card */}
+    <div className="stack-lg view-enter">
+      {/* Personalized Greeting + Team Summary */}
+      <div className="row-between" style={{ padding: '0 2px', gap: 10 }}>
+        <div style={{ minWidth: 0, flex: 1 }}>
+          <p style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--text-secondary)' }}>
+            Salam, {state.activeUserName || 'Player'}
+          </p>
+          <h1
+            className="page-title"
+            style={{
+              fontSize: 20,
+              whiteSpace: 'nowrap',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              display: 'block',
+            }}
+          >
+            {state.teamName}
+          </h1>
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            onClick={onOpenActivityLogs}
+            title="Activity Logs"
+          >
+            <History size={14} /> Logs
+          </button>
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            onClick={onOpenExport}
+            title="Export PDF / Excel / Backup"
+          >
+            <Download size={14} /> Export
+          </button>
+        </div>
+      </div>
+
+      {/* Hero Team Vault Card (Single Focal Elevation + Wave Silhouette) */}
       <section className="hero-vault-card anim-card stagger-1">
+        <WaveDecor variant="hero" />
         <div className="row-between" style={{ alignItems: 'flex-start', gap: 14 }}>
           <div style={{ flex: 1, minWidth: 0 }}>
             <div className="row-wrap" style={{ marginBottom: 10 }}>
@@ -97,11 +145,12 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
               <span className="badge badge-neutral">{state.teamCode}</span>
             </div>
             <p className="hero-label">Total balance</p>
-            <h1
-              className="tabular-nums"
+            <p
+              className="tabular-nums font-display"
               style={{
                 fontSize: 'clamp(32px, 8vw, 44px)',
                 fontWeight: 800,
+                lineHeight: 1.1,
                 color:
                   totals.currentVaultBalance >= 0
                     ? 'var(--text-primary)'
@@ -109,13 +158,13 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
               }}
             >
               {formatCurrency(animatedBalance, state.currency)}
-            </h1>
+            </p>
           </div>
         </div>
 
-        {/* 4 Compact Stat Cards */}
+        {/* 4 Clean Flat Metric Tiles */}
         <div className="stats-strip" style={{ marginTop: 14 }}>
-          <div className="card-nested">
+          <div className="flat-metric">
             <p style={{ fontSize: 11.5, color: 'var(--text-secondary)', fontWeight: 600 }}>
               Collected
             </p>
@@ -126,7 +175,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
               {formatCurrency(totals.totalCollected, state.currency)}
             </p>
           </div>
-          <div className="card-nested">
+          <div className="flat-metric">
             <p style={{ fontSize: 11.5, color: 'var(--text-secondary)', fontWeight: 600 }}>
               Kharcha
             </p>
@@ -137,7 +186,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
               {formatCurrency(totals.totalSpent, state.currency)}
             </p>
           </div>
-          <div className="card-nested">
+          <div className="flat-metric">
             <p style={{ fontSize: 11.5, color: 'var(--text-secondary)', fontWeight: 600 }}>
               Pending
             </p>
@@ -148,7 +197,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
               {formatCurrency(totals.totalPending, state.currency)}
             </p>
           </div>
-          <div className="card-nested">
+          <div className="flat-metric">
             <p style={{ fontSize: 11.5, color: 'var(--text-secondary)', fontWeight: 600 }}>
               Players
             </p>
@@ -188,10 +237,10 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
         </div>
       </section>
 
-      {/* Cash Holders */}
+      {/* Cash Holders — Clean Hairline List Surface */}
       <section className="stack-sm anim-card stagger-2">
-        <div className="row-between">
-          <h2 className="section-title">💸 Paisa Kis Ke Paas Hai</h2>
+        <div className="section-header">
+          <h2 className="section-title">Paisa Kis Ke Paas Hai</h2>
           <button
             type="button"
             className="btn btn-ghost btn-sm"
@@ -202,14 +251,17 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
         </div>
 
         {holderSummaries.length === 0 ? (
-          <div className="card-compact empty-state">
-            <div className="empty-emoji">👛</div>
-            <p style={{ fontSize: 14, fontWeight: 800 }}>No wallets yet</p>
+          <div className="list-surface empty-state">
+            <EmptyIllustration kind="wallet" />
+            <p style={{ fontSize: 14, fontWeight: 800, marginTop: 6 }}>No wallets yet</p>
+            <p style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 2 }}>
+              Cash ya Easypaisa wallet add karein taake match fees jama ho sakein.
+            </p>
             {canEdit && (
               <button
                 type="button"
                 className="btn btn-primary btn-sm"
-                style={{ marginTop: 10 }}
+                style={{ marginTop: 12 }}
                 onClick={() => onNavigate('finance')}
               >
                 <Plus size={15} /> Add Wallet
@@ -217,11 +269,11 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
             )}
           </div>
         ) : (
-          <div className="grid-cards-3">
+          <div className="list-surface">
             {holderSummaries.map((item) => (
               <div
                 key={item.holder.id}
-                className="card-compact card-interactive"
+                className="list-row card-interactive"
                 onClick={() => onNavigate('finance')}
                 role="button"
                 tabIndex={0}
@@ -230,37 +282,29 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                 }}
                 style={{ cursor: 'pointer' }}
               >
-                <div className="row-between" style={{ marginBottom: 6 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 11, minWidth: 0 }}>
                   <span
-                    className="badge"
                     style={{
-                      backgroundColor: 'var(--bg-surface-2)',
-                      color: 'var(--text-primary)',
-                      border: '1px solid var(--border-card)',
+                      width: 10,
+                      height: 10,
+                      borderRadius: '50%',
+                      backgroundColor: item.holder.color,
+                      flexShrink: 0,
                     }}
-                  >
-                    <span
-                      style={{
-                        width: 8,
-                        height: 8,
-                        borderRadius: '50%',
-                        backgroundColor: item.holder.color,
-                        boxShadow: '0 0 0 1px rgba(0,0,0,0.12)',
-                      }}
-                    />
-                    <Wallet size={12} /> {item.holder.holderType.toUpperCase()}
-                  </span>
-                  <span style={{ fontSize: 11.5, color: 'var(--text-muted)', fontWeight: 600 }}>
-                    {item.holder.ownerName}
-                  </span>
+                  />
+                  <div style={{ minWidth: 0 }}>
+                    <p style={{ fontSize: 14.5, fontWeight: 700 }}>{item.holder.name}</p>
+                    <p style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                      <Wallet size={11} style={{ verticalAlign: 'middle', marginRight: 4 }} />
+                      {item.holder.holderType.toUpperCase()} · {item.holder.ownerName}
+                    </p>
+                  </div>
                 </div>
-                <p style={{ fontSize: 14, fontWeight: 700 }}>{item.holder.name}</p>
                 <p
                   className="tabular-nums"
                   style={{
-                    fontSize: 21,
+                    fontSize: 18,
                     fontWeight: 800,
-                    marginTop: 2,
                     color: item.balance >= 0 ? 'var(--accent-green)' : 'var(--accent-coral)',
                   }}
                 >
@@ -274,9 +318,9 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
 
       {/* Latest Match & Pending Dues */}
       <div className="grid-cards-2 anim-card stagger-3">
-        <section className="card stack-sm">
-          <div className="row-between">
-            <h2 className="section-title">🏏 Latest Match</h2>
+        <section className="stack-sm">
+          <div className="section-header">
+            <h2 className="section-title">Latest Match</h2>
             <button
               type="button"
               className="btn btn-ghost btn-sm"
@@ -288,7 +332,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
 
           {latestMatch && latestMatchStats ? (
             <div
-              className="card-nested card-interactive"
+              className="card card-interactive"
               onClick={() => onOpenMatchDetail(latestMatch.id)}
               role="button"
               tabIndex={0}
@@ -297,7 +341,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
               }}
               style={{ cursor: 'pointer' }}
             >
-              <div className="row-between" style={{ marginBottom: 6 }}>
+              <div className="row-between" style={{ marginBottom: 8 }}>
                 <span className="badge badge-sky">
                   <Calendar size={12} /> {formatShortDate(latestMatch.date)}
                 </span>
@@ -309,7 +353,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                   {latestMatchStats.paidCount}/{latestMatchStats.playerCount} Paid
                 </span>
               </div>
-              <p style={{ fontSize: 15, fontWeight: 800 }}>{latestMatch.title}</p>
+              <p style={{ fontSize: 15.5, fontWeight: 800 }}>{latestMatch.title}</p>
               <div style={{ marginTop: 10 }}>
                 <div className="row-between" style={{ fontSize: 12, marginBottom: 5 }}>
                   <span style={{ color: 'var(--accent-green)', fontWeight: 700 }}>
@@ -334,9 +378,12 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
               </div>
             </div>
           ) : (
-            <div className="card-nested empty-state">
-              <div className="empty-emoji">🏏</div>
-              <p style={{ fontSize: 13.5, fontWeight: 800 }}>No matches yet</p>
+            <div className="list-surface empty-state">
+              <EmptyIllustration kind="match" />
+              <p style={{ fontSize: 13.5, fontWeight: 800, marginTop: 6 }}>No matches yet</p>
+              <p style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 2 }}>
+                Sunday match create kar ke players ki fee track karein.
+              </p>
               {canEdit && (
                 <button
                   type="button"
@@ -351,9 +398,9 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
           )}
         </section>
 
-        <section className="card stack-sm">
-          <div className="row-between">
-            <h2 className="section-title">⏳ Pending Dues</h2>
+        <section className="stack-sm">
+          <div className="section-header">
+            <h2 className="section-title">Pending Dues</h2>
             <button
               type="button"
               className="btn btn-ghost btn-sm"
@@ -364,18 +411,21 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
           </div>
 
           {pendingPlayers.length === 0 ? (
-            <div className="card-nested" style={{ padding: 18, textAlign: 'center' }}>
+            <div className="list-surface" style={{ padding: 22, textAlign: 'center' }}>
               <CheckCircle2
-                size={22}
-                style={{ color: 'var(--accent-green)', margin: '0 auto 4px' }}
+                size={24}
+                style={{ color: 'var(--accent-green)', margin: '0 auto 6px' }}
               />
-              <p style={{ fontSize: 13.5, fontWeight: 700 }}>All Clear</p>
+              <p style={{ fontSize: 14, fontWeight: 800 }}>All Clear</p>
+              <p style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 2 }}>
+                Kisi player par koi baqi udhaar nahi hai.
+              </p>
             </div>
           ) : (
-            <div className="stack-sm">
+            <div className="list-surface">
               {pendingPlayers.slice(0, 4).map((ps) => (
-                <div key={ps.player.id} className="card-nested row-between">
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                <div key={ps.player.id} className="list-row">
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 9, minWidth: 0 }}>
                     <span
                       className="avatar"
                       style={{
@@ -421,13 +471,22 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
         </section>
       </div>
 
-      {/* Recent Activity */}
+      {/* Recent Activity — Clean Hairline Timeline */}
       {recentActivity.length > 0 && (
-        <section className="card stack-sm anim-card stagger-4">
-          <h2 className="section-title">⚡ Recent Activity</h2>
-          <div className="grid-cards-2">
+        <section className="stack-sm anim-card stagger-4">
+          <div className="section-header">
+            <h2 className="section-title">Recent Activity</h2>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={onOpenActivityLogs}
+            >
+              Audit Logs
+            </button>
+          </div>
+          <div className="list-surface">
             {recentActivity.map((act) => (
-              <div key={act.id} className="card-nested row-between">
+              <div key={act.id} className="list-row">
                 <div style={{ minWidth: 0 }}>
                   <p
                     style={{
@@ -449,7 +508,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                       textOverflow: 'ellipsis',
                     }}
                   >
-                    {formatShortDate(act.date)}
+                    {act.subtitle} · {formatShortDate(act.date)}
                   </p>
                 </div>
                 <span

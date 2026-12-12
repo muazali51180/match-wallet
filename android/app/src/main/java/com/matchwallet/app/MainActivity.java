@@ -52,7 +52,7 @@ public class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT < 19) {
             LegacyStorageHelper.configureDatabasePath(this, settings);
         }
-        if (Build.VERSION.SDK_INT >= 16) {
+        if (Build.VERSION.SDK_INT >= 16 && Build.VERSION.SDK_INT < 21) {
             Api16Helper.enableFileAccess(settings);
         }
         if (Build.VERSION.SDK_INT >= 21) {
@@ -215,7 +215,8 @@ public class MainActivity extends Activity {
                 window.setStatusBarColor(0xFF34332F);
                 window.setNavigationBarColor(0xFF181B20);
             }
-            settings.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
+            settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+            settings.setAllowFileAccess(false);
 
             final AssetManager assets = context.getAssets();
             webView.setWebViewClient(new WebViewClient() {
@@ -237,7 +238,6 @@ public class MainActivity extends Activity {
                             WebResourceResponse resp =
                                 new WebResourceResponse(mime, "UTF-8", stream);
                             Map<String, String> headers = new HashMap<String, String>();
-                            headers.put("Access-Control-Allow-Origin", "*");
                             headers.put("Cache-Control", "no-cache");
                             resp.setResponseHeaders(headers);
                             return resp;

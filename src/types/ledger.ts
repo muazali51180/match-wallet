@@ -101,12 +101,34 @@ export interface DepositRecord {
   createdAt: string;
 }
 
+export interface MemberPermissions {
+  collectFees: boolean;
+  addExpenses: boolean;
+  managePlayers: boolean;
+}
+
+export interface PendingExpenseRequest {
+  id: string;
+  title: string;
+  category: ExpenseCategory;
+  amount: number;
+  paidTo: string;
+  paidFromHolderId: string;
+  matchId?: string;
+  date: string;
+  requestedBy: string;
+  requestedUserId?: string;
+  createdAt: string;
+}
+
 export interface TeamMember {
   id: string;
+  userId?: string;
   deviceId?: string;
   name: string;
   tag: string;
   role: TeamRole;
+  permissions?: MemberPermissions;
   status: MemberStatus;
   linkedPlayerId?: string;
   avatarColor: string;
@@ -116,11 +138,34 @@ export interface TeamMember {
 
 export interface TeamChatMessage {
   id: string;
+  senderUserId?: string;
   senderDeviceId: string;
   senderName: string;
   senderRole: TeamRole;
   avatarColor: string;
   text: string;
+  editedAt?: string;
+  reportedBy?: string[];
+  createdAt: string;
+}
+
+export interface ActivityLogEntry {
+  id: string;
+  action: string;
+  detail: string;
+  actorName: string;
+  amount?: number;
+  accent?: 'green' | 'coral' | 'sky' | 'amber';
+  createdAt: string;
+}
+
+export interface AppNotification {
+  id: string;
+  title: string;
+  body: string;
+  accent: 'green' | 'amber' | 'coral' | 'sky';
+  read: boolean;
+  tab?: 'home' | 'matches' | 'players' | 'finance' | 'team';
   createdAt: string;
 }
 
@@ -135,17 +180,22 @@ export interface TeamState {
   activeUserName: string;
   activeUserRole: TeamRole;
   adminName?: string;
+  adminUserId?: string;
   adminDeviceId?: string;
   joinLocked?: boolean;
   autoAddApprovedToSquad?: boolean;
+  requireExpenseApproval?: boolean;
+  hasAdminPin?: boolean;
   players: Player[];
   holders: Holder[];
   matches: MatchRecord[];
   expenses: ExpenseRecord[];
+  pendingExpenses?: PendingExpenseRequest[];
   transfers: TransferRecord[];
   deposits?: DepositRecord[];
   chatMessages?: TeamChatMessage[];
-  ownerPin?: string;
+  activityLogs?: ActivityLogEntry[];
+  ownerPinHash?: string;
   teamMembers: TeamMember[];
   updatedAt: string;
 }

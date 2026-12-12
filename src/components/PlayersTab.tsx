@@ -18,10 +18,14 @@ import {
   formatCurrency,
   formatShortDate,
 } from '../utils/calculations';
+import { EmptyIllustration } from './ModernIllustrations';
+import { WaveDecor } from './WaveDecor';
 
 interface PlayersTabProps {
   state: TeamState;
   canEdit: boolean;
+  activeUserName?: string;
+  linkedPlayerId?: string;
   onAddPlayer: (payload: {
     name: string;
     nickname: string;
@@ -41,6 +45,8 @@ interface PlayersTabProps {
 export const PlayersTab: React.FC<PlayersTabProps> = ({
   state,
   canEdit,
+  activeUserName,
+  linkedPlayerId,
   onAddPlayer,
   onTogglePlayerType,
   onEditPlayer,
@@ -50,6 +56,7 @@ export const PlayersTab: React.FC<PlayersTabProps> = ({
   const [filter, setFilter] = useState<'all' | 'regular' | 'guest' | 'pending'>(
     'all'
   );
+  const [sortBy, setSortBy] = useState<'due' | 'name' | 'matches'>('due');
   const [query, setQuery] = useState('');
   const [showAddSheet, setShowAddSheet] = useState(false);
   const [historyPlayerId, setHistoryPlayerId] = useState<string | null>(null);
@@ -57,16 +64,26 @@ export const PlayersTab: React.FC<PlayersTabProps> = ({
   const [editingPlayer, setEditingPlayer] = useState<Player | null>(null);
 
   const summaries = computePlayerSummaries(state);
-  const filtered = summaries.filter((item) => {
-    if (filter === 'regular' && item.player.type !== 'regular') return false;
-    if (filter === 'guest' && item.player.type !== 'guest') return false;
-    if (filter === 'pending' && item.pendingAmount <= 0) return false;
-    if (query.trim()) {
-      const q = query.trim().toLowerCase();
-      return item.player.name.toLowerCase().includes(q);
-    }
-    return true;
-  });
+  const filtered = summaries
+    .filter((item) => {
+      if (filter === 'regular' && item.player.type !== 'regular') return false;
+      if (filter === 'guest' && item.player.type !== 'guest') return false;
+      if (filter === 'pending' && item.pendingAmount <= 0) return false;
+      if (query.trim()) {
+        const q = query.trim().toLowerCase();
+        return item.player.name.toLowerCase().includes(q);
+      }
+      return true;
+    })
+    .sort((a, b) => {
+      if (sortBy === 'name') {
+        return a.player.name.localeCompare(b.player.name);
+      }
+      if (sortBy === 'matches') {
+        return b.matchesPlayed - a.matchesPlayed;
+      }
+      return b.pendingAmount - a.pendingAmount;
+    });
 
   const regularCount = summaries.filter((s) => s.player.type === 'regular').length;
   const guestCount = summaries.filter((s) => s.player.type === 'guest').length;
@@ -76,42 +93,129 @@ export const PlayersTab: React.FC<PlayersTabProps> = ({
     ? summaries.find((s) => s.player.id === historyPlayerId)
     : undefined;
 
+  const lookupName = (activeUserName || state.activeUserName || '').trim().toLowerCase();
+  const mySummary =
+    (linkedPlayerId ? summaries.find((s) => s.player.id === linkedPlayerId) : undefined) ||
+    (lookupName
+      ? summaries.find(
+          (s) =>
+            s.player.name.trim().toLowerCase() === lookupName ||
+            (s.player.nickname ?? '').trim().toLowerCase() === lookupName
+        ) ||
+        (lookupName.length >= 3
+          ? summaries.find((s) =>
+              s.player.name.trim().toLowerCase().split(/\s+/).includes(lookupName)
+            )
+          : undefined)
+      : undefined);
+
   return (
-    <div className="stack-lg">
-      {/* Header & Filter Card */}
-      <div className="card stack-sm anim-card stagger-1">
+    <div className="stack-lg view-enter">
+      {/* Personal Financial View (My Khata) in Wavy Pitch Style */}
+      {mySummary && (
+        <section className="wave-auth-card anim-card" style={{ padding: '18px 18px' }}>
+          <WaveDecor />
+          <div className="wave-body stack-sm">
+            <div className="row-between">
+              <div>
+                <span className="badge badge-green">My Khata</span>
+                <p style={{ fontSize: 16.5, fontWeight: 800, marginTop: 4 }}>
+                  {mySummary.player.name}
+                </p>
+              </div>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                style={{ minHeight: 34, padding: '0 10px' }}
+                onClick={() => setHistoryPlayerId(mySummary.player.id)}
+              >
+                <History size={14} /> History
+              </button>
+            </div>
+            <div className="grid-2" style={{ gap: 8 }}>
+              <div className="card-nested" style={{ padding: '9px 12px', backgroundColor: 'var(--bg-surface-2)' }}>
+                <p style={{ fontSize: 11, color: 'var(--text-muted)' }}>Total Paid ({mySummary.matchesPlayed} Matches)</p>
+                <p className="tabular-nums" style={{ fontSize: 16, fontWeight: 800, color: 'var(--accent-green)' }}>
+                  {formatCurrency(mySummary.totalPaid, state.currency)}
+                </p>
+              </div>
+              <div className="card-nested" style={{ padding: '9px 12px', backgroundColor: 'var(--bg-surface-2)' }}>
+                <p style={{ fontSize: 11, color: 'var(--text-muted)' }}>Pending Due</p>
+                <p
+                  className="tabular-nums"
+                  style={{
+                    fontSize: 16,
+                    fontWeight: 800,
+                    color: mySummary.pendingAmount > 0 ? 'var(--accent-coral)' : 'var(--accent-green)',
+                  }}
+                >
+                  {mySummary.pendingAmount > 0
+                    ? formatCurrency(mySummary.pendingAmount, state.currency)
+                    : 'All Clear'}
+                </p>
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
+      {/* Hero Squad Wave Banner */}
+      <section className="hero-vault-card stack-xs anim-card stagger-1">
+        <WaveDecor variant="hero" />
         <div className="row-between">
-          <h1 className="page-title">🧢 Squad</h1>
+          <div>
+            <span className="badge badge-green">Roster</span>
+            <h1 className="page-title" style={{ fontSize: 22, marginTop: 4 }}>
+              Squad ({summaries.length})
+            </h1>
+          </div>
           {canEdit && (
             <button
               type="button"
-              className="btn btn-primary btn-sm"
+              className="wave-cta-pill"
+              style={{ minHeight: 38, minWidth: 118, padding: '0 14px', fontSize: 13 }}
               onClick={() => setShowAddSheet(true)}
             >
-              <UserPlus size={16} /> Add Player
+              <UserPlus size={15} /> Add Player
             </button>
           )}
         </div>
+      </section>
 
-        <div style={{ position: 'relative' }}>
-          <Search
-            size={16}
-            style={{
-              position: 'absolute',
-              left: 13,
-              top: '50%',
-              transform: 'translateY(-50%)',
-              color: 'var(--text-muted)',
-              pointerEvents: 'none',
-            }}
-          />
-          <input
-            className="input"
-            style={{ paddingLeft: 38 }}
-            placeholder="Search player..."
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
+      {/* Filter & Search Bar */}
+      <div className="card-compact stack-sm anim-card stagger-2">
+
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          <div style={{ position: 'relative', flex: 1 }}>
+            <Search
+              size={16}
+              style={{
+                position: 'absolute',
+                left: 13,
+                top: '50%',
+                transform: 'translateY(-50%)',
+                color: 'var(--text-muted)',
+                pointerEvents: 'none',
+              }}
+            />
+            <input
+              className="input"
+              style={{ paddingLeft: 38 }}
+              placeholder="Search player..."
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+          </div>
+          <select
+            className="select"
+            style={{ width: 'auto', minWidth: 108, fontSize: 13 }}
+            aria-label="Sort players"
+            value={sortBy}
+            onChange={(e) => setSortBy(e.target.value as 'due' | 'name' | 'matches')}
+          >
+            <option value="due">Due First</option>
+            <option value="name">A → Z</option>
+            <option value="matches">Matches</option>
+          </select>
         </div>
 
         <div className="chip-bar">
@@ -146,12 +250,19 @@ export const PlayersTab: React.FC<PlayersTabProps> = ({
         </div>
       </div>
 
-      {/* Player Cards */}
+      {/* Player List — Clean Hairline Rows Instead of Heavy Card Stacking */}
       {filtered.length === 0 ? (
-        <div className="card empty-state anim-card stagger-2">
-          <div className="empty-emoji">🧢</div>
-          <p style={{ fontSize: 16, fontWeight: 800 }}>No Players</p>
-          {canEdit && (
+        <div className="list-surface empty-state anim-card stagger-2">
+          <EmptyIllustration kind="player" />
+          <p style={{ fontSize: 16, fontWeight: 800, marginTop: 8 }}>
+            {query.trim() ? 'No Player Found' : 'No Players Yet'}
+          </p>
+          <p style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginTop: 3 }}>
+            {query.trim()
+              ? 'Spelling check karein ya filter All par set karein.'
+              : 'Regular aur guest players add karein ya Team approval se auto-add karein.'}
+          </p>
+          {canEdit && !query.trim() && (
             <button
               type="button"
               className="btn btn-primary btn-sm"
@@ -163,15 +274,9 @@ export const PlayersTab: React.FC<PlayersTabProps> = ({
           )}
         </div>
       ) : (
-        <div className="grid-cards-2">
-          {filtered.map((ps, idx) => (
-            <div
-              key={ps.player.id}
-              className={`card-compact card-interactive stack-sm anim-card stagger-${Math.min(
-                idx + 1,
-                5
-              )}`}
-            >
+        <div className="list-surface anim-card stagger-2">
+          {filtered.map((ps) => (
+            <div key={ps.player.id} className="list-row-col">
               <div className="row-between">
                 <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
                   <span
@@ -192,28 +297,16 @@ export const PlayersTab: React.FC<PlayersTabProps> = ({
                     >
                       {ps.player.name}
                     </p>
-                    <div className="row-wrap" style={{ marginTop: 3, gap: 5 }}>
-                      <span
-                        className={`badge ${
-                          ps.player.type === 'regular' ? 'badge-green' : 'badge-sky'
-                        }`}
-                        style={{ fontSize: 10.5, padding: '2px 8px' }}
-                      >
-                        {ps.player.type === 'regular' ? 'Regular' : 'Guest'}
-                      </span>
-                      <span
-                        className="badge badge-neutral"
-                        style={{ fontSize: 10.5, padding: '2px 8px' }}
-                      >
-                        {ps.player.role}
-                      </span>
-                    </div>
+                    <p style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 1 }}>
+                      {ps.player.type === 'regular' ? 'Regular' : 'Guest'} · {ps.player.role} ·{' '}
+                      <span className="tabular-nums">{ps.matchesPlayed} matches</span>
+                    </p>
                   </div>
                 </div>
 
                 {ps.pendingAmount > 0 ? (
                   <span className="badge badge-amber tabular-nums">
-                    {formatCurrency(ps.pendingAmount, state.currency)}
+                    Due {formatCurrency(ps.pendingAmount, state.currency)}
                   </span>
                 ) : (
                   <span className="badge badge-green">
@@ -222,46 +315,22 @@ export const PlayersTab: React.FC<PlayersTabProps> = ({
                 )}
               </div>
 
-              <div className="stats-strip" style={{ gridTemplateColumns: 'repeat(3, minmax(0, 1fr))' }}>
-                <div className="card-nested" style={{ padding: 9 }}>
-                  <p style={{ fontSize: 10.5, color: 'var(--text-secondary)' }}>Matches</p>
-                  <p className="tabular-nums" style={{ fontSize: 14, fontWeight: 800 }}>
-                    {ps.matchesPlayed}
-                  </p>
-                </div>
-                <div className="card-nested" style={{ padding: 9 }}>
-                  <p style={{ fontSize: 10.5, color: 'var(--text-secondary)' }}>Paid</p>
-                  <p
-                    className="tabular-nums"
-                    style={{ fontSize: 14, fontWeight: 800, color: 'var(--accent-green)' }}
+              <div className="row-between" style={{ flexWrap: 'wrap', gap: 6 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                  <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                    Paid:{' '}
+                    <strong className="tabular-nums" style={{ color: 'var(--accent-green)' }}>
+                      {formatCurrency(ps.totalPaid, state.currency)}
+                    </strong>
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => setHistoryPlayerId(ps.player.id)}
                   >
-                    {formatCurrency(ps.totalPaid, state.currency)}
-                  </p>
+                    <History size={13} /> History
+                  </button>
                 </div>
-                <div className="card-nested" style={{ padding: 9 }}>
-                  <p style={{ fontSize: 10.5, color: 'var(--text-secondary)' }}>Due</p>
-                  <p
-                    className="tabular-nums"
-                    style={{
-                      fontSize: 14,
-                      fontWeight: 800,
-                      color:
-                        ps.pendingAmount > 0 ? 'var(--accent-amber)' : 'var(--text-secondary)',
-                    }}
-                  >
-                    {formatCurrency(ps.pendingAmount, state.currency)}
-                  </p>
-                </div>
-              </div>
-
-              <div className="row-between" style={{ flexWrap: 'wrap' }}>
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-sm"
-                  onClick={() => setHistoryPlayerId(ps.player.id)}
-                >
-                  <History size={14} /> History
-                </button>
 
                 <div className="row-wrap">
                   {canEdit && (

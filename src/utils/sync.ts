@@ -14,6 +14,18 @@ export interface TeamSession {
   role: TeamRole;
 }
 
+export function rotateDeviceId(): string {
+  const nextId = `mw-${Date.now().toString(36)}-${Math.random()
+    .toString(36)
+    .slice(2, 10)}`;
+  try {
+    window.localStorage.setItem(DEVICE_ID_KEY, nextId);
+  } catch {
+    // Ignore storage errors
+  }
+  return nextId;
+}
+
 export function getOrCreateDeviceId(): string {
   try {
     const existing = window.localStorage.getItem(DEVICE_ID_KEY);

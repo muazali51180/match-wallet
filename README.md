@@ -6,7 +6,7 @@
 
   <p>
     <a href="https://muazali51180.github.io/match-wallet/"><img src="https://img.shields.io/badge/Live_App_(iPhone_%26_Web)-Open_Now-C2F542?style=for-the-badge&logo=apple&logoColor=10210A" alt="Open Live App" /></a>
-    <a href="https://github.com/muazali51180/match-wallet/releases/latest/download/MatchWallet.apk"><img src="https://img.shields.io/badge/Download_Android_APK-v1.0.0_(238_KB)-1A9A5C?style=for-the-badge&logo=android&logoColor=white" alt="Download Android APK" /></a>
+    <a href="https://github.com/muazali51180/match-wallet/releases/latest/download/MatchWallet.apk"><img src="https://img.shields.io/badge/Download_Android_APK-v1.0.0_(258_KB)-1A9A5C?style=for-the-badge&logo=android&logoColor=white" alt="Download Android APK" /></a>
     <a href="https://muazali51180.github.io/match-wallet/?showcase=1"><img src="https://img.shields.io/badge/Interactive_Preview-Demo_Mode-3ECF8E?style=for-the-badge&logo=supabase&logoColor=black" alt="Interactive Demo" /></a>
   </p>
 </div>
@@ -15,39 +15,41 @@
 
 ## App Screenshots
 
-| Home (Warm Graphite Dark) | Home (Crisp Pearl Daylight) | Matches & Partial/Junior Fees |
+| Home (Warm Graphite Dark) | Home (Crisp Daylight) | Matches & Partial/Junior Fees |
 | :---: | :---: | :---: |
 | <img src="./docs/screenshots/01-home-dark.png" alt="Home Dark Mode" width="260" /> | <img src="./docs/screenshots/02-home-light.png" alt="Home Light Mode" width="260" /> | <img src="./docs/screenshots/03-matches.png" alt="Matches Ledger" width="260" /> |
 
-| Squad (Regular & Guest Players) | Paisa (Wallets, Add Money & Kharcha) | Team (Supabase Code & Admin Approvals) |
+| Squad & My Khata | Paisa (Wallets, Add Money & Kharcha) | Team (Supabase Code & Approvals) |
 | :---: | :---: | :---: |
 | <img src="./docs/screenshots/04-squad.png" alt="Squad Players" width="260" /> | <img src="./docs/screenshots/05-paisa.png" alt="Paisa Wallets & Expenses" width="260" /> | <img src="./docs/screenshots/06-team.png" alt="Team Hub & Approvals" width="260" /> |
 
-| Real-Time Team Group Chat (`Team Chat`) |
-| :---: |
-| <img src="./docs/screenshots/07-team-chat.png" alt="Real-Time Team Chat" width="260" /> |
+| Cloud Account & 5-Min OTP | Real-Time Team Group Chat (`Team Chat`) |
+| :---: | :---: |
+| <img src="./docs/screenshots/08-team-auth.png" alt="Cloud Account and OTP" width="260" /> | <img src="./docs/screenshots/07-team-chat.png" alt="Real-Time Team Chat" width="260" /> |
 
 ---
 
 ## Key Features
 
+- **Cloud Account, 5-Min Email OTP & Hardened Security:**
+  - Authenticated Email + Password signup/login with 5-minute OTP verification and rate-limited hashed **Admin PIN** (`pgcrypto` bcrypt on Supabase + salted SHA-256 fallback).
+  - Strict Supabase RLS (`auth.uid()` membership checks), non-empty overwrite guards, and multi-team Realtime isolation.
 - **Sunday Match Fee Collection (`Matches`):**
   - Select playing squad per Sunday match (Regulars + rotating Guest players).
   - Record **Full**, **Partial** (e.g., `Rs. 50` paid, `Rs. 50` pending due), or **Per-Player Custom Junior Fees** (e.g., `Rs. 50` full fee for junior/Gen-Alpha players vs `Rs. 100` for seniors).
   - Track exact wallet destination per payment chunk and export 1-tap **WhatsApp Match Summaries**.
 - **Transparent Team Wallets & Kharcha (`Paisa`):**
   - Know **paisa abhi kis ke paas hai** across custom Cash, Easypaisa, JazzCash, or Bank holders.
-  - Lump-sum **Add Money** deposits, itemized **Kharcha** (Hardball, Ground, Umpire, Water, Kit, Food) with edit/undo support, and **Move Paisa** handovers.
-  - Strict **Non-Negative Wallet Balance Guard** — expenses, transfers, and edits never let a wallet drop below `Rs. 0`.
-- **Squad Ledger (`Squad`):**
-  - Manage Regular and Guest players, edit names/phones/roles anytime, view cumulative paid & pending dues, and settle pending dues across matches in one tap.
-- **Multi-Team Admin, Approvals & Real-Time Group Chat (`Team`):**
-  - **Option 1 (`Create Team as Admin`)**: Generates a guaranteed-unique **Supabase Team Code** (`MW-XXXX`) and launches direct **WhatsApp Contact Picker** (`Copy Code` + `WhatsApp Send`).
-  - **Option 2 (`Join Team as Player`)**: Enter strictly **`Team Code + Name`** — data stays locked until **Admin** approves (`View Only` or `Free Hand`), automatically adding the approved member into **`Squad`**.
-  - **Real-Time Deduplicated `Team Chat`**: Instant WebSocket + Postgres-backed group chat inside the `Team` tab with strict client-ID deduplication (zero duplicate messages).
-  - Optional **4-Digit Admin PIN Lock** protecting destructive/admin actions and multi-device Admin login.
-- **Dual Gen Z / Gen Alpha Theme + Offline Ground Support:**
-  - Eye-friendly **Warm Graphite Dark Mode** + high-contrast **Crisp Pearl Light Mode**, plus `Lite Motion` toggle and offline **Service Worker** cache for weak ground signals.
+  - Lump-sum **Add Money** deposits, itemized **Kharcha** (Hardball, Ground, Umpire, Water, Kit, Food) with edit/delete/undo support, **Move Paisa** handovers, and optional **Cashier Expense Approvals**.
+  - Strict **Non-Negative Wallet Balance Guard** & non-zero wallet delete protection so `Home Total Balance === Sum of Wallets` always holds.
+- **Squad Ledger & Personal `My Khata` (`Squad`):**
+  - Personal `My Khata` summary card, Regular & Guest management, edit/remove players, cumulative match dues history, and 1-tap settle flows.
+- **Multi-Team Admin, Dedicated Requests Page & Real-Time Chat (`Team`):**
+  - **Option 1 (`Create Team as Admin`)**: Generates a guaranteed-unique **Supabase Team Code** (`MW-XXXX`) with 1-tap `Copy` + direct **WhatsApp Contact Picker**.
+  - **Option 2 (`Join Team as Player`)**: Paste Team Code or invite link (`#code=...`) + Name — ledger stays locked until **Admin** approves (`View Only` or `Free Hand` granular permissions) on the dedicated **Requests Page**.
+  - **Real-Time Deduplicated `Team Chat`**: Instant WebSocket + Postgres-backed group chat with edit, delete, and report support.
+- **Modern UX, Smart Search, Exports & Offline Support:**
+  - Dual **Warm Graphite Dark** & **Crisp Daylight** themes, interactive **Pre-Team Visual Guides**, **Smart Search** (`Ctrl/Cmd+K`), **Activity Logs**, **Notifications**, **PDF / Excel CSV / JSON Backup** exports, `Lite Motion` toggle, and **Offline PWA Service Worker** + 2010+ WebView compatibility.
 
 ---
 
@@ -95,17 +97,17 @@ npm run build:apk
 ├── android/                  # Native Android WebView shell (API 9..36, Java + AndroidManifest)
 ├── docs/
 │   ├── app-icon.png          # High-res Match Wallet brand icon
-│   └── screenshots/          # Mobile UI screenshots (Dark, Light, Matches, Squad, Paisa, Friends)
+│   └── screenshots/          # Mobile UI screenshots (Dark, Light, Matches, Squad, Paisa, Team, Auth, Chat)
 ├── public/                   # PWA manifest, Service Worker (sw.js), iOS apple-touch-icon, legacy-2010.js
 ├── scripts/
 │   ├── build-apk.mjs         # End-to-end Vite IIFE + aapt2 + d8 + zipalign + apksigner pipeline
 │   └── generate-pwa-icons.mjs# Pure Node PNG icon generator for iOS & Android
 ├── src/
-│   ├── components/           # OverviewTab, MatchesTab, PlayersTab, FinanceTab, TeamShareTab, Modals
+│   ├── components/           # OverviewTab, MatchesTab, PlayersTab, FinanceTab, TeamTab, AdminRequestsPage, Overlays
 │   ├── data/                 # Fresh state & ?showcase=1 preview dataset
 │   ├── types/                # TypeScript ledger models
-│   └── utils/                # Ledger math, balance guards, local/invite sync & Supabase Realtime client
+│   └── utils/                # Ledger math, team code extraction, PIN crypto, exports, sync & Supabase Realtime
 ├── supabase/
-│   └── schema.sql            # Postgres table, RLS grants & Realtime setup
-└── MatchWallet.apk           # Ready-to-install universal Android package
+│   └── schema.sql            # Hardened Postgres tables, strict auth.uid() RLS, Bcrypt PIN RPCs & Realtime
+└── MatchWallet.apk           # Ready-to-install universal Android package (258 KB)
 ```
