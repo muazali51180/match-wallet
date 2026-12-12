@@ -1,0 +1,31 @@
+{
+  "name": "Match Wallet — Hardball Cricket Fund & Match Ledger",
+  "short_name": "Match Wallet",
+  "description": "Sunday hardball cricket match fee collection, kharcha, wallets & live team sync for iPhone & Android.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#34332f",
+  "theme_color": "#34332f",
+  "icons": [
+    {
+      "src": "./icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}
