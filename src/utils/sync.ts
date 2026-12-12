@@ -60,7 +60,7 @@ export function buildInviteLink(
     window.location.protocol === 'file:' ||
     window.location.hostname === 'appassets.matchwallet.local';
   if (isApkShell) {
-    return `${cleanCode}:${role}`;
+    return `https://muazali51180.github.io/match-wallet/#invite=${encodeURIComponent(`${cleanCode}:${role}`)}`;
   }
   const base = `${window.location.origin}${window.location.pathname}`;
   return `${base}#invite=${encodeURIComponent(`${cleanCode}:${role}`)}`;
