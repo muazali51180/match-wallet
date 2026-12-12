@@ -100,6 +100,29 @@ export function subscribeAuthChanges(
   };
 }
 
+function formatAuthErrorMessage(raw: string | undefined, fallback: string): string {
+  const msg = (raw || '').trim();
+  if (!msg) return fallback;
+  const lower = msg.toLowerCase();
+  if (lower.includes('password should contain') || lower.includes('weak_password')) {
+    return 'Password mein 6+ characters, 1 Capital (A-Z), 1 Small (a-z) aur 1 Number (0-9) zaroor daalein — e.g. Match123';
+  }
+  if (
+    lower.includes('error sending confirmation email') ||
+    lower.includes('email rate limit') ||
+    lower.includes('over_email_send_rate_limit')
+  ) {
+    return 'Supabase ka default email limit/SMTP fail ho gaya hai — Supabase Dashboard > Authentication > SMTP Settings configure karein (ya Email Provider mein Confirm Email OFF karein).';
+  }
+  if (lower.includes('user already registered')) {
+    return 'Yeh E-mail pehle se registered hai — Login screen se sign in karein.';
+  }
+  if (lower.includes('invalid login credentials')) {
+    return 'E-mail ya Password ghalat hai — check karke dobara try karein.';
+  }
+  return msg;
+}
+
 export async function signInWithEmailPassword(
   email: string,
   password: string
@@ -122,8 +145,8 @@ export async function signInWithEmailPassword(
         ok: false,
         needsEmailConfirm: unconfirmed,
         error: unconfirmed
-          ? 'Email abhi OTP se verify nahi hui — neeche OTP code enter karein.'
-          : msg,
+          ? 'Email abhi OTP se verify nahi hui — OTP page par code enter karein.'
+          : formatAuthErrorMessage(msg, 'Sign in failed.'),
       };
     }
     return {
@@ -133,7 +156,10 @@ export async function signInWithEmailPassword(
   } catch (err) {
     return {
       ok: false,
-      error: err instanceof Error ? err.message : 'Sign in failed.',
+      error: formatAuthErrorMessage(
+        err instanceof Error ? err.message : undefined,
+        'Sign in failed.'
+      ),
     };
   }
 }
@@ -162,7 +188,10 @@ export async function signUpWithEmailPassword(
       options: Object.keys(meta).length > 0 ? { data: meta } : undefined,
     });
     if (error) {
-      return { ok: false, error: error.message };
+      return {
+        ok: false,
+        error: formatAuthErrorMessage(error.message, 'Account create nahi ho saka.'),
+      };
     }
     if (!data.session && data.user) {
       return {
@@ -181,7 +210,10 @@ export async function signUpWithEmailPassword(
   } catch (err) {
     return {
       ok: false,
-      error: err instanceof Error ? err.message : 'Signup failed.',
+      error: formatAuthErrorMessage(
+        err instanceof Error ? err.message : undefined,
+        'Signup failed.'
+      ),
     };
   }
 }
@@ -205,7 +237,10 @@ export async function verifyEmailSignupOtp(
     if (error || !data.user) {
       return {
         ok: false,
-        error: error?.message || 'OTP invalid ya expire ho gaya hai.',
+        error: formatAuthErrorMessage(
+          error?.message,
+          'OTP invalid ya expire ho gaya hai.'
+        ),
       };
     }
     return {
@@ -215,7 +250,10 @@ export async function verifyEmailSignupOtp(
   } catch (err) {
     return {
       ok: false,
-      error: err instanceof Error ? err.message : 'OTP verify nahi ho saka.',
+      error: formatAuthErrorMessage(
+        err instanceof Error ? err.message : undefined,
+        'OTP verify nahi ho saka.'
+      ),
     };
   }
 }
@@ -230,13 +268,19 @@ export async function resendEmailSignupOtp(
       email: email.trim(),
     });
     if (error) {
-      return { ok: false, error: error.message };
+      return {
+        ok: false,
+        error: formatAuthErrorMessage(error.message, 'OTP resend nahi ho saka.'),
+      };
     }
     return { ok: true };
   } catch (err) {
     return {
       ok: false,
-      error: err instanceof Error ? err.message : 'OTP resend nahi ho saka.',
+      error: formatAuthErrorMessage(
+        err instanceof Error ? err.message : undefined,
+        'OTP resend nahi ho saka.'
+      ),
     };
   }
 }

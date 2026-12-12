@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowLeft,
   ArrowRight,
@@ -205,6 +206,7 @@ export const TeamTab: React.FC<TeamTabProps> = ({
 
   // Auth Account + 5-Min OTP flow
   const [authView, setAuthView] = useState<'choose' | 'signup' | 'login' | 'otp'>('choose');
+  const [otpReturnView, setOtpReturnView] = useState<'signup' | 'login'>('signup');
   const [authFullName, setAuthFullName] = useState('');
   const [authEmail, setAuthEmail] = useState('');
   const [authPhone, setAuthPhone] = useState('');
@@ -216,6 +218,13 @@ export const TeamTab: React.FC<TeamTabProps> = ({
   const [otpSecondsLeft, setOtpSecondsLeft] = useState(300);
   const [authBusy, setAuthBusy] = useState(false);
   const [authNotice, setAuthNotice] = useState('');
+  const otpInputRefs = useRef<(HTMLInputElement | null)[]>([]);
+
+  const pwdHasLen = authPassword.length >= 6;
+  const pwdHasUpper = /[A-Z]/.test(authPassword);
+  const pwdHasLower = /[a-z]/.test(authPassword);
+  const pwdHasNum = /\d/.test(authPassword);
+  const pwdStrong = pwdHasLen && pwdHasUpper && pwdHasLower && pwdHasNum;
 
   // Team roster & settings UI
   const [copiedCode, setCopiedCode] = useState(false);
@@ -257,8 +266,10 @@ export const TeamTab: React.FC<TeamTabProps> = ({
       setAuthNotice('Aage barhne ke liye Terms & Team Rules check karein.');
       return;
     }
-    if (!cleanName || !email || password.length < 6) {
-      setAuthNotice('Full name, valid E-mail aur kam az kam 6 characters ka Password likhein.');
+    if (!cleanName || !email || !pwdStrong) {
+      setAuthNotice(
+        'Password mein 6+ chars, 1 Capital (A-Z), 1 Small (a-z) aur 1 Number (0-9) zaroor daalein — e.g. Match123'
+      );
       return;
     }
     setAuthBusy(true);
@@ -272,6 +283,7 @@ export const TeamTab: React.FC<TeamTabProps> = ({
       if (res.needsEmailConfirm) {
         setOtpCode('');
         setOtpSecondsLeft(300);
+        setOtpReturnView('signup');
         setAuthView('otp');
         onNotify('5-minute OTP code aapki email par bhej diya gaya!');
       } else {
@@ -303,8 +315,9 @@ export const TeamTab: React.FC<TeamTabProps> = ({
       if (res.needsEmailConfirm) {
         setOtpCode('');
         setOtpSecondsLeft(300);
+        setOtpReturnView('login');
         setAuthView('otp');
-        setAuthNotice('Email abhi verify nahi hui — neeche OTP code enter karein ya Resend dabayein.');
+        setAuthNotice('Email abhi verify nahi hui — 6-digit OTP code enter karein ya Resend dabayein.');
         return;
       }
       setAuthNotice(res.error || 'Login failed.');
@@ -479,7 +492,7 @@ export const TeamTab: React.FC<TeamTabProps> = ({
                     className="wave-input"
                     style={{ paddingLeft: 42, paddingRight: 42 }}
                     type={showPassword ? 'text' : 'password'}
-                    placeholder="Password (min 6 chars)"
+                    placeholder="Password (e.g. Match123)"
                     aria-label="Password"
                     value={authPassword}
                     onChange={(e) => setAuthPassword(e.target.value)}
@@ -494,6 +507,21 @@ export const TeamTab: React.FC<TeamTabProps> = ({
                   >
                     {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
                   </button>
+                </div>
+
+                <div className="pwd-rules-row" aria-label="Password requirements">
+                  <span className={`pwd-rule-pill ${pwdHasLen ? 'ok' : ''}`}>
+                    {pwdHasLen && <Check size={11} />} 6+ chars
+                  </span>
+                  <span className={`pwd-rule-pill ${pwdHasUpper ? 'ok' : ''}`}>
+                    {pwdHasUpper && <Check size={11} />} A-Z
+                  </span>
+                  <span className={`pwd-rule-pill ${pwdHasLower ? 'ok' : ''}`}>
+                    {pwdHasLower && <Check size={11} />} a-z
+                  </span>
+                  <span className={`pwd-rule-pill ${pwdHasNum ? 'ok' : ''}`}>
+                    {pwdHasNum && <Check size={11} />} 0-9
+                  </span>
                 </div>
               </div>
 
@@ -546,128 +574,211 @@ export const TeamTab: React.FC<TeamTabProps> = ({
               )}
 
               {authNotice && (
-                <p style={{ fontSize: 12, textAlign: 'center', color: 'var(--accent-amber)', fontWeight: 700 }}>
-                  {authNotice}
-                </p>
+                <div className="auth-notice-box">{authNotice}</div>
               )}
 
               <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10, paddingTop: 4 }}>
                 <button
                   type="submit"
                   className="wave-cta-pill"
-                  disabled={authBusy || !agreedTerms || !authFullName.trim() || !authEmail.trim() || authPassword.length < 6}
+                  disabled={authBusy || !agreedTerms || !authFullName.trim() || !authEmail.trim() || !authPassword}
                 >
                   {authBusy ? 'Sending OTP...' : 'Create account'}
                 </button>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAuthNotice('');
-                    setAuthView('login');
-                  }}
-                  style={{
-                    background: 'none',
-                    border: 'none',
-                    color: 'var(--text-secondary)',
-                    fontSize: 12.5,
-                    fontWeight: 700,
-                    cursor: 'pointer',
-                  }}
-                >
-                  Already have an account? <span style={{ color: 'var(--accent-green)' }}>Login</span>
-                </button>
-              </div>
-            </div>
-          </form>
-        )}
-
-        {authView === 'otp' && (
-          <form className="wave-auth-card anim-card" onSubmit={(e) => void handleVerifyOtpSubmit(e)}>
-            <WaveDecor />
-            <div className="wave-body stack-md">
-              <div className="row-between">
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-sm"
-                  style={{ padding: '0 10px', minHeight: 32 }}
-                  onClick={() => {
-                    setAuthNotice('');
-                    setAuthView('signup');
-                  }}
-                >
-                  <ArrowLeft size={14} /> Change E-mail
-                </button>
-                <span className={`badge ${otpSecondsLeft > 0 ? 'badge-green' : 'badge-coral'} tabular-nums`}>
-                  <Clock size={12} /> {otpSecondsLeft > 0 ? formatCountdown(otpSecondsLeft) : 'Expired'}
-                </span>
-              </div>
-
-              <div style={{ textAlign: 'center' }} className="stack-xs">
-                <h2 className="page-title" style={{ justifyContent: 'center', fontSize: 22 }}>
-                  Verify Email OTP
-                </h2>
-                <p style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
-                  5-minute OTP code bheja gaya hai: <strong style={{ color: 'var(--text-primary)' }}>{authEmail}</strong>
-                </p>
-              </div>
-
-              <input
-                className="wave-input tabular-nums font-display"
-                style={{
-                  minHeight: 56,
-                  fontSize: 26,
-                  fontWeight: 800,
-                  letterSpacing: '0.32em',
-                }}
-                inputMode="numeric"
-                maxLength={8}
-                placeholder="••••••"
-                value={otpCode}
-                onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 8))}
-                autoFocus
-                required
-              />
-
-              {authNotice && (
-                <p style={{ fontSize: 12, textAlign: 'center', color: 'var(--accent-amber)', fontWeight: 700 }}>
-                  {authNotice}
-                </p>
-              )}
-
-              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 }}>
-                <button
-                  type="submit"
-                  className="wave-cta-pill"
-                  disabled={authBusy || otpSecondsLeft <= 0 || otpCode.trim().length < 6}
-                >
-                  {authBusy ? 'Verifying...' : 'Verify OTP'}
-                </button>
-
-                <div className="row-wrap" style={{ gap: 14 }}>
+                <div className="row-wrap" style={{ gap: 14, justifyContent: 'center' }}>
                   <button
                     type="button"
-                    className="btn btn-ghost btn-sm"
-                    disabled={authBusy}
-                    onClick={() => void handleResendOtpClick()}
-                  >
-                    <RefreshCw size={13} /> Resend OTP
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-sm"
                     onClick={() => {
                       setAuthNotice('');
                       setAuthView('login');
                     }}
+                    style={{
+                      background: 'none',
+                      border: 'none',
+                      color: 'var(--text-secondary)',
+                      fontSize: 12.5,
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                    }}
                   >
-                    Login Instead
+                    Already have an account? <span style={{ color: 'var(--accent-green)' }}>Login</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuthNotice('');
+                      setOtpSecondsLeft(300);
+                      setOtpReturnView('signup');
+                      setAuthView('otp');
+                    }}
+                    style={{
+                      background: 'none',
+                      border: 'none',
+                      color: 'var(--accent-amber)',
+                      fontSize: 12,
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    Enter OTP Code
                   </button>
                 </div>
               </div>
             </div>
           </form>
         )}
+
+        {authView === 'otp' &&
+          typeof document !== 'undefined' &&
+          createPortal(
+            <div className="otp-full-page view-enter">
+            <div className="otp-full-page-inner stack-md">
+              <div className="row-between">
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  style={{ padding: '0 12px', minHeight: 36 }}
+                  onClick={() => {
+                    setAuthNotice('');
+                    setAuthView(otpReturnView);
+                  }}
+                >
+                  <ArrowLeft size={15} /> Back
+                </button>
+                <span className={`badge ${otpSecondsLeft > 0 ? 'badge-green' : 'badge-coral'} tabular-nums`}>
+                  <Clock size={12} /> {otpSecondsLeft > 0 ? formatCountdown(otpSecondsLeft) : 'Expired'}
+                </span>
+              </div>
+
+              <form className="wave-auth-card anim-card" onSubmit={(e) => void handleVerifyOtpSubmit(e)}>
+                <WaveDecor />
+                <div className="wave-body stack-md" style={{ paddingTop: 10 }}>
+                  <div style={{ textAlign: 'center' }} className="stack-xs">
+                    <div
+                      style={{
+                        width: 48,
+                        height: 48,
+                        borderRadius: 16,
+                        margin: '0 auto 6px',
+                        backgroundColor: 'rgba(194, 245, 66, 0.16)',
+                        color: 'var(--accent-green)',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                      }}
+                    >
+                      <Mail size={22} />
+                    </div>
+                    <h2 className="page-title" style={{ justifyContent: 'center', fontSize: 23 }}>
+                      Verify Email OTP
+                    </h2>
+                    <p style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
+                      5-minute 6-digit OTP code aapki email par check karein:
+                    </p>
+                  </div>
+
+                  <input
+                    className="wave-input"
+                    type="email"
+                    placeholder="E-mail address"
+                    aria-label="OTP E-mail"
+                    value={authEmail}
+                    onChange={(e) => setAuthEmail(e.target.value)}
+                    required
+                  />
+
+                  <div className="otp-boxes-row" aria-label="6-digit OTP input">
+                    {Array.from({ length: 6 }).map((_, idx) => (
+                      <input
+                        key={idx}
+                        ref={(el) => {
+                          otpInputRefs.current[idx] = el;
+                        }}
+                        className="otp-digit-box tabular-nums"
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={6}
+                        aria-label={`OTP digit ${idx + 1}`}
+                        value={otpCode[idx] || ''}
+                        onChange={(e) => {
+                          const digits = e.target.value.replace(/\D/g, '');
+                          if (!digits) {
+                            const next =
+                              otpCode.slice(0, idx) + otpCode.slice(idx + 1);
+                            setOtpCode(next);
+                            return;
+                          }
+                          if (digits.length > 1) {
+                            const combined = digits.slice(0, 6);
+                            setOtpCode(combined);
+                            const focusIdx = Math.min(5, combined.length - 1);
+                            otpInputRefs.current[focusIdx]?.focus();
+                            return;
+                          }
+                          const chars = otpCode.padEnd(6, ' ').split('');
+                          chars[idx] = digits[0];
+                          const next = chars.join('').replace(/\s+/g, '').slice(0, 6);
+                          setOtpCode(next);
+                          if (idx < 5) {
+                            otpInputRefs.current[idx + 1]?.focus();
+                          }
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Backspace' && !otpCode[idx] && idx > 0) {
+                            otpInputRefs.current[idx - 1]?.focus();
+                          }
+                        }}
+                        autoFocus={idx === 0}
+                      />
+                    ))}
+                  </div>
+
+                  <p style={{ fontSize: 11.5, textAlign: 'center', color: 'var(--text-muted)' }}>
+                    Email na mile to Spam / Promotions folder bhi check karein.
+                  </p>
+
+                  {authNotice && (
+                    <div className="auth-notice-box">{authNotice}</div>
+                  )}
+
+                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 }}>
+                    <button
+                      type="submit"
+                      className="wave-cta-pill"
+                      style={{ width: '100%' }}
+                      disabled={authBusy || otpSecondsLeft <= 0 || otpCode.trim().length < 6}
+                    >
+                      {authBusy ? 'Verifying...' : 'Verify OTP & Continue'}
+                    </button>
+
+                    <div className="row-wrap" style={{ gap: 14, justifyContent: 'center' }}>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        disabled={authBusy}
+                        onClick={() => void handleResendOtpClick()}
+                      >
+                        <RefreshCw size={13} /> Resend OTP
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        onClick={() => {
+                          setAuthNotice('');
+                          setAuthView('login');
+                        }}
+                      >
+                        Login Instead
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </form>
+            </div>
+          </div>,
+            document.body
+          )}
 
         {authView === 'login' && (
           <form className="wave-auth-card anim-card" onSubmit={(e) => void handleLoginSubmit(e)}>
@@ -727,9 +838,7 @@ export const TeamTab: React.FC<TeamTabProps> = ({
               </div>
 
               {authNotice && (
-                <p style={{ fontSize: 12, textAlign: 'center', color: 'var(--accent-amber)', fontWeight: 700 }}>
-                  {authNotice}
-                </p>
+                <div className="auth-notice-box">{authNotice}</div>
               )}
 
               <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10, paddingTop: 6 }}>
@@ -741,23 +850,44 @@ export const TeamTab: React.FC<TeamTabProps> = ({
                   {authBusy ? 'Logging In...' : 'Login'}
                 </button>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAuthNotice('');
-                    setAuthView('signup');
-                  }}
-                  style={{
-                    background: 'none',
-                    border: 'none',
-                    color: 'var(--text-secondary)',
-                    fontSize: 12.5,
-                    fontWeight: 700,
-                    cursor: 'pointer',
-                  }}
-                >
-                  New player? <span style={{ color: 'var(--accent-green)' }}>Create account</span>
-                </button>
+                <div className="row-wrap" style={{ gap: 14, justifyContent: 'center' }}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuthNotice('');
+                      setAuthView('signup');
+                    }}
+                    style={{
+                      background: 'none',
+                      border: 'none',
+                      color: 'var(--text-secondary)',
+                      fontSize: 12.5,
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    New player? <span style={{ color: 'var(--accent-green)' }}>Create account</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuthNotice('');
+                      setOtpSecondsLeft(300);
+                      setOtpReturnView('login');
+                      setAuthView('otp');
+                    }}
+                    style={{
+                      background: 'none',
+                      border: 'none',
+                      color: 'var(--accent-amber)',
+                      fontSize: 12,
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    Enter OTP Code
+                  </button>
+                </div>
               </div>
             </div>
           </form>

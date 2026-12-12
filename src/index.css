@@ -1147,6 +1147,113 @@ button,
   box-shadow: 0 0 0 3px rgba(22, 163, 74, 0.15);
 }
 
+.otp-full-page {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  background-color: var(--bg-canvas);
+  overflow-y: auto;
+  padding: max(18px, env(safe-area-inset-top)) 16px max(28px, env(safe-area-inset-bottom));
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+}
+
+.otp-full-page-inner {
+  width: 100%;
+  max-width: 440px;
+  margin: auto 0;
+}
+
+.otp-boxes-row {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.otp-digit-box {
+  height: 54px;
+  border-radius: 13px;
+  border: 1.5px solid rgba(255, 255, 255, 0.14);
+  background-color: rgba(255, 255, 255, 0.08);
+  color: #ffffff;
+  text-align: center;
+  font-family: var(--font-display);
+  font-size: 22px;
+  font-weight: 800;
+  outline: none;
+  transition: border-color 140ms var(--ease-out), box-shadow 140ms var(--ease-out);
+}
+
+.otp-digit-box:focus {
+  border-color: #c2f542;
+  background-color: rgba(255, 255, 255, 0.14);
+  box-shadow: 0 0 0 3px rgba(194, 245, 66, 0.22);
+}
+
+[data-theme='daylight'] .otp-digit-box {
+  background-color: #f2f5f3;
+  border-color: #d0ddd5;
+  color: #101828;
+}
+
+[data-theme='daylight'] .otp-digit-box:focus {
+  background-color: #ffffff;
+  border-color: #067647;
+  box-shadow: 0 0 0 3px rgba(22, 163, 74, 0.15);
+}
+
+.auth-notice-box {
+  padding: 10px 12px;
+  border-radius: 12px;
+  background-color: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.32);
+  color: var(--accent-amber);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.45;
+  text-align: center;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.pwd-rules-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-content: center;
+}
+
+.pwd-rule-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  background-color: rgba(255, 255, 255, 0.08);
+  color: var(--text-muted);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.pwd-rule-pill.ok {
+  background-color: rgba(194, 245, 66, 0.16);
+  color: var(--accent-green);
+  border-color: rgba(194, 245, 66, 0.4);
+}
+
+[data-theme='daylight'] .pwd-rule-pill {
+  background-color: #f2f5f3;
+  border-color: #d9e4dd;
+}
+
+[data-theme='daylight'] .pwd-rule-pill.ok {
+  background-color: #e6f6ec;
+  border-color: #a6dfb9;
+}
+
 /* Progress */
 .progress-track {
   width: 100%;
