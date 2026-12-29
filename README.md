@@ -13,6 +13,27 @@
 
 ---
 
+## Case Study
+
+**Problem:** Sunday hardball teams usually track match fees, team funds and kharcha (expenses) in notebooks or scattered WhatsApp messages, so balances get disputed and nobody knows who has paid.
+
+**Solution:** Match Wallet gives the whole squad one shared ledger — match fees (including partial and junior fees), wallets, expenses and each player's khata — synced live to every phone.
+
+**Architecture:**
+- React + TypeScript front end shipped three ways from one codebase: iOS PWA, web, and a 258 KB universal Android APK
+- Supabase Postgres with strict row-level security (`auth.uid()` membership checks) so each team only sees its own data
+- Supabase Realtime channels for live ledger sync and team chat
+- Email OTP auth plus a rate-limited, bcrypt-hashed Admin PIN for sensitive actions
+
+**Key decisions:**
+- One codebase for iPhone, Android and web instead of three native apps, so a small team tool stays maintainable
+- Demo/showcase mode (`?showcase=1`) so anyone can try the app without an account
+- Overwrite guards and multi-team isolation to protect real money records from accidental edits
+
+**Built by [Muaz Ali](https://muaz-ali-portfolio.vercel.app)** — full-stack developer, Lahore.
+
+---
+
 ## App Screenshots
 
 | Home (Warm Graphite Dark) | Home (Crisp Daylight) | Matches & Partial/Junior Fees |
