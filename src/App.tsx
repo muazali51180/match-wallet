@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bell,
   CalendarDays,
@@ -79,6 +79,7 @@ import {
   mergeUniqueChatMessages,
   pullTeamFromSupabase,
   pushTeamToSupabase,
+  reportTeamChatMessageInSupabase,
   resendEmailSignupOtp,
   sendTeamChatMessageInSupabase,
   setAdminPinInSupabase,
@@ -93,14 +94,21 @@ import {
   verifyEmailSignupOtp,
 } from './utils/supabaseClient';
 import {
+  advanceChatSeen,
+  type ChatSeenState,
   clearTeamSession,
   copyToClipboardSafe,
   getOrCreateDeviceId,
+  getUnreadChatMessages,
+  isChatMessageFromUser,
+  isChatMessageUnread,
+  loadChatSeen,
   loadSavedState,
   loadTeamSession,
   persistState,
   readPrefilledCodeFromHash,
   rotateDeviceId,
+  saveChatSeen,
   saveTeamSession,
   type TeamSession,
 } from './utils/sync';
@@ -111,6 +119,28 @@ function makeId(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${Math.random()
     .toString(36)
     .slice(2, 6)}`;
+}
+
+function mergeAuthoritativeChat(
+  prevMessages: TeamChatMessage[],
+  remoteMessages: TeamChatMessage[],
+  inFlightIds: Set<string>
+): TeamChatMessage[] {
+  if (inFlightIds.size === 0) {
+    return remoteMessages;
+  }
+  const byId = new Map<string, TeamChatMessage>();
+  for (const m of remoteMessages) {
+    byId.set(m.id, m);
+  }
+  for (const m of prevMessages) {
+    if (inFlightIds.has(m.id)) {
+      byId.set(m.id, m);
+    }
+  }
+  return Array.from(byId.values()).sort((a, b) =>
+    a.createdAt.localeCompare(b.createdAt)
+  );
 }
 
 export function App() {
@@ -145,6 +175,7 @@ export function App() {
   const recentDecisionLocksRef = useRef<
     Map<string, { status: MemberStatus; role: TeamRole; expiresAt: number }>
   >(new Map());
+  const inFlightChatIdsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     sessionRef.current = session;
@@ -178,6 +209,27 @@ export function App() {
   const [tab, setTab] = useState<TabKey>(() =>
     !isShowcaseMode && session.mode !== 'active' ? 'team' : 'home'
   );
+  const [teamSubView, setTeamSubView] = useState<'manage' | 'requests' | 'chat'>('manage');
+  const [unreadDivider, setUnreadDivider] = useState<{
+    messageId: string;
+    count: number;
+  } | null>(null);
+  const [isPageHidden, setIsPageHidden] = useState<boolean>(() => {
+    try {
+      return typeof document !== 'undefined' ? document.hidden : false;
+    } catch {
+      return false;
+    }
+  });
+  const tabRef = useRef<TabKey>(tab);
+  const teamSubViewRef = useRef<'manage' | 'requests' | 'chat'>(teamSubView);
+  const [chatSeenByScope, setChatSeenByScope] = useState<Record<string, ChatSeenState>>({});
+  const chatSeenRef = useRef<ChatSeenState>({ lastSeenAt: '', seenIds: [] });
+  const [chatNotifState, setChatNotifState] = useState<{
+    latestId: string;
+    count: number;
+    mode: 'read' | 'cleared';
+  } | null>(null);
   const [selectedMatchId, setSelectedMatchId] = useState<string | null>(
     () => state.matches[0]?.id || null
   );
@@ -226,6 +278,11 @@ export function App() {
       return false;
     }
   });
+  const pushEnabledRef = useRef<boolean>(pushEnabled);
+
+  useEffect(() => {
+    pushEnabledRef.current = pushEnabled;
+  }, [pushEnabled]);
 
   const [toast, setToast] = useState<{
     message: string;
@@ -241,19 +298,31 @@ export function App() {
       title: string,
       body: string,
       accent: AppNotification['accent'] = 'green',
-      alertTab?: TabKey
+      alertTab?: TabKey,
+      opts?: {
+        id?: string;
+        kind?: AppNotification['kind'];
+        teamSubView?: 'manage' | 'requests' | 'chat';
+        browserNotify?: boolean;
+      }
     ) => {
       const next: AppNotification = {
-        id: makeId('notif'),
+        id: opts?.id || makeId('notif'),
         title,
         body,
         accent,
         read: false,
         tab: alertTab,
+        teamSubView: opts?.teamSubView,
+        kind: opts?.kind,
         createdAt: new Date().toISOString(),
       };
-      setNotifications((prev) => [next, ...prev].slice(0, 30));
+      setNotifications((prev) => {
+        const filtered = opts?.id ? prev.filter((n) => n.id !== opts.id) : prev;
+        return [next, ...filtered].slice(0, 30);
+      });
       if (
+        opts?.browserNotify !== false &&
         pushEnabled &&
         typeof window !== 'undefined' &&
         'Notification' in window &&
@@ -268,6 +337,106 @@ export function App() {
       }
     },
     [pushEnabled]
+  );
+
+  const chatUserKey = authUser?.id || deviceId;
+  const chatScopeKey = isShowcaseMode
+    ? 'showcase'
+    : state.teamCode
+    ? `${state.teamCode.trim().toUpperCase()}:${chatUserKey}`
+    : '';
+
+  const chatSeen: ChatSeenState = useMemo(() => {
+    if (!chatScopeKey) return { lastSeenAt: '', seenIds: [] };
+    const override = chatSeenByScope[chatScopeKey];
+    if (override) return override;
+    if (isShowcaseMode) {
+      return advanceChatSeen(
+        { lastSeenAt: '', seenIds: [] },
+        createShowcaseTeamState().chatMessages ?? []
+      );
+    }
+    return loadChatSeen(state.teamCode, chatUserKey);
+  }, [chatScopeKey, chatSeenByScope, isShowcaseMode, state.teamCode, chatUserKey]);
+
+  useEffect(() => {
+    tabRef.current = tab;
+  }, [tab]);
+
+  useEffect(() => {
+    teamSubViewRef.current = teamSubView;
+  }, [teamSubView]);
+
+  useEffect(() => {
+    chatSeenRef.current = chatSeen;
+  }, [chatSeen]);
+
+  useEffect(() => {
+    const onVisibility = () => {
+      setIsPageHidden(document.hidden);
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, []);
+
+  const commitChatSeen = useCallback(
+    (messages: TeamChatMessage[], captureDivider: boolean) => {
+      if (!chatScopeKey) return;
+      const prevSeen = chatSeenRef.current;
+      const unread = getUnreadChatMessages(messages, prevSeen, authUser?.id, deviceId);
+      if (captureDivider) {
+        setUnreadDivider(
+          unread.length > 0 ? { messageId: unread[0].id, count: unread.length } : null
+        );
+      }
+      const nextSeen = advanceChatSeen(prevSeen, messages);
+      chatSeenRef.current = nextSeen;
+      setChatSeenByScope((prev) => {
+        const existing = prev[chatScopeKey];
+        if (
+          existing &&
+          existing.lastSeenAt === nextSeen.lastSeenAt &&
+          existing.seenIds.length === nextSeen.seenIds.length &&
+          existing.seenIds.every((id, idx) => id === nextSeen.seenIds[idx])
+        ) {
+          return prev;
+        }
+        return { ...prev, [chatScopeKey]: nextSeen };
+      });
+      if (!isShowcaseMode && state.teamCode && nextSeen !== prevSeen) {
+        saveChatSeen(state.teamCode, chatUserKey, nextSeen);
+      }
+      setChatNotifState(null);
+    },
+    [chatScopeKey, authUser?.id, deviceId, isShowcaseMode, state.teamCode, chatUserKey]
+  );
+
+  const handleSelectTab = useCallback(
+    (nextTab: TabKey) => {
+      const leavingChat = tab === 'team' && teamSubView === 'chat' && nextTab !== 'team';
+      const enteringChat = nextTab === 'team' && teamSubView === 'chat' && tab !== 'team';
+      if (leavingChat) {
+        commitChatSeen(state.chatMessages ?? [], false);
+        setUnreadDivider(null);
+      } else if (enteringChat) {
+        commitChatSeen(state.chatMessages ?? [], true);
+      }
+      setTab(nextTab);
+    },
+    [tab, teamSubView, commitChatSeen, state.chatMessages]
+  );
+
+  const handleChangeTeamSubView = useCallback(
+    (nextView: 'manage' | 'requests' | 'chat') => {
+      if (teamSubView === 'chat' && nextView !== 'chat') {
+        commitChatSeen(state.chatMessages ?? [], false);
+        setUnreadDivider(null);
+      } else if (nextView === 'chat' && teamSubView !== 'chat') {
+        commitChatSeen(state.chatMessages ?? [], true);
+      }
+      setTeamSubView(nextView);
+    },
+    [teamSubView, commitChatSeen, state.chatMessages]
   );
 
   useEffect(() => {
@@ -484,19 +653,26 @@ export function App() {
       }
 
       // Guard against stale/out-of-order remote polls or overwriting unsaved local mutations
-      if (
-        lastRemoteStampRef.current &&
-        remote.updatedAt &&
-        remote.updatedAt < lastRemoteStampRef.current
-      ) {
-        return;
-      }
-      if (
-        dirtyLocalRef.current &&
-        (!lastRemoteStampRef.current ||
-          !remote.updatedAt ||
-          remote.updatedAt <= lastRemoteStampRef.current)
-      ) {
+      const remoteChat = remote.chatMessages;
+      const shouldSkipLedgerUpdate =
+        (lastRemoteStampRef.current &&
+          remote.updatedAt &&
+          remote.updatedAt < lastRemoteStampRef.current) ||
+        (dirtyLocalRef.current &&
+          (!lastRemoteStampRef.current ||
+            !remote.updatedAt ||
+            remote.updatedAt <= lastRemoteStampRef.current));
+      if (shouldSkipLedgerUpdate) {
+        if (remoteChat) {
+          setState((prev) => ({
+            ...prev,
+            chatMessages: mergeAuthoritativeChat(
+              prev.chatMessages ?? [],
+              remoteChat,
+              inFlightChatIdsRef.current
+            ),
+          }));
+        }
         return;
       }
 
@@ -560,10 +736,13 @@ export function App() {
       setState((prev) => ({
         ...remote,
         teamMembers: normalizedMembers,
-        chatMessages: mergeUniqueChatMessages(
-          prev.chatMessages ?? [],
-          remote.chatMessages ?? []
-        ),
+        chatMessages: remoteChat
+          ? mergeAuthoritativeChat(
+              prev.chatMessages ?? [],
+              remoteChat,
+              inFlightChatIdsRef.current
+            )
+          : prev.chatMessages ?? [],
         adminUserId: remote.adminUserId || (isLegacyAdmin ? authUser?.id : undefined),
         adminDeviceId: remote.adminDeviceId || (isLegacyAdmin ? deviceId : undefined),
         ownerPinHash: prev.ownerPinHash,
@@ -610,12 +789,29 @@ export function App() {
       },
       (incomingMsg) => {
         if (cancelled) return;
-        pushAppAlert(
-          `New message from ${incomingMsg.senderName}`,
-          incomingMsg.text,
-          'sky',
-          'team'
-        );
+        const isOwn = isChatMessageFromUser(incomingMsg, authUser?.id, deviceId);
+        const isChatVisible =
+          tabRef.current === 'team' &&
+          teamSubViewRef.current === 'chat' &&
+          !document.hidden;
+        if (
+          !isOwn &&
+          !isChatVisible &&
+          isChatMessageUnread(incomingMsg, chatSeenRef.current, authUser?.id, deviceId) &&
+          pushEnabledRef.current &&
+          typeof window !== 'undefined' &&
+          'Notification' in window &&
+          window.Notification.permission === 'granted' &&
+          document.hidden
+        ) {
+          try {
+            new window.Notification(incomingMsg.senderName, {
+              body: incomingMsg.text,
+            });
+          } catch {
+            // Ignore notification permission edge error
+          }
+        }
         setState((prev) => ({
           ...prev,
           chatMessages: mergeUniqueChatMessages(prev.chatMessages ?? [], [
@@ -1719,6 +1915,80 @@ export function App() {
   };
 
   const isTeamActive = isShowcaseMode || session.mode === 'active';
+  const isChatCurrentlyVisible =
+    isTeamActive && tab === 'team' && teamSubView === 'chat' && !isPageHidden;
+
+  const unreadChatMessages = useMemo(
+    () =>
+      isTeamActive && !isChatCurrentlyVisible
+        ? getUnreadChatMessages(
+            state.chatMessages ?? [],
+            chatSeen,
+            authUser?.id,
+            deviceId
+          )
+        : [],
+    [
+      isTeamActive,
+      isChatCurrentlyVisible,
+      state.chatMessages,
+      chatSeen,
+      authUser?.id,
+      deviceId,
+    ]
+  );
+  const unreadChatCount = unreadChatMessages.length;
+
+  // Persist advanced seen watermark to localStorage while viewing Chat (external system sync only)
+  useEffect(() => {
+    if (!isChatCurrentlyVisible || isShowcaseMode || !state.teamCode) return;
+    const nextSeen = advanceChatSeen(chatSeenRef.current, state.chatMessages ?? []);
+    if (nextSeen !== chatSeenRef.current) {
+      chatSeenRef.current = nextSeen;
+      saveChatSeen(state.teamCode, chatUserKey, nextSeen);
+    }
+  }, [isChatCurrentlyVisible, isShowcaseMode, state.teamCode, chatUserKey, state.chatMessages]);
+
+  // WhatsApp-style single grouped chat notification derived from live unread messages
+  const latestUnreadChat =
+    unreadChatMessages.length > 0
+      ? unreadChatMessages[unreadChatMessages.length - 1]
+      : null;
+
+  const activeChatNotification: AppNotification | null = useMemo(() => {
+    if (!latestUnreadChat || isChatCurrentlyVisible) return null;
+    const isSameSummary =
+      chatNotifState?.latestId === latestUnreadChat.id &&
+      chatNotifState?.count === unreadChatMessages.length;
+    if (isSameSummary && chatNotifState.mode === 'cleared') return null;
+
+    const count = unreadChatMessages.length;
+    return {
+      id: 'notif-chat-group',
+      kind: 'chat',
+      tab: 'team',
+      teamSubView: 'chat',
+      accent: 'sky',
+      title:
+        count === 1
+          ? `New message from ${latestUnreadChat.senderName}`
+          : `${count} unread messages`,
+      body:
+        count === 1
+          ? latestUnreadChat.text
+          : `${latestUnreadChat.senderName}: ${latestUnreadChat.text}`,
+      read: Boolean(isSameSummary && chatNotifState.mode === 'read'),
+      createdAt: latestUnreadChat.createdAt,
+    };
+  }, [latestUnreadChat, isChatCurrentlyVisible, unreadChatMessages.length, chatNotifState]);
+
+  const visibleNotifications = useMemo(
+    () =>
+      activeChatNotification
+        ? [activeChatNotification, ...notifications]
+        : notifications,
+    [activeChatNotification, notifications]
+  );
 
   const handleRefreshPendingStatus = async () => {
     if (!session.teamCode) return;
@@ -1783,6 +2053,9 @@ export function App() {
     }));
     setSelectedMatchId(null);
     setPinUnlocked(false);
+    setTeamSubView('manage');
+    setUnreadDivider(null);
+    setChatNotifState(null);
     setTab('team');
   };
 
@@ -1799,10 +2072,13 @@ export function App() {
     setCloudStatus('connected');
     setState((prev) => ({
       ...res.state!,
-      chatMessages: mergeUniqueChatMessages(
-        prev.chatMessages ?? [],
-        res.state!.chatMessages ?? []
-      ),
+      chatMessages: res.state!.chatMessages
+        ? mergeAuthoritativeChat(
+            prev.chatMessages ?? [],
+            res.state!.chatMessages,
+            inFlightChatIdsRef.current
+          )
+        : prev.chatMessages ?? [],
       themeMode: prev.themeMode,
       liteMotion: prev.liteMotion,
       activeUserRole: prev.activeUserRole,
@@ -1819,7 +2095,7 @@ export function App() {
       key: 'team',
       label: 'Team',
       icon: Shield,
-      badge: isTeamActive ? pendingRequestsCount : 0,
+      badge: isTeamActive ? pendingRequestsCount + unreadChatCount : 0,
     },
   ];
 
@@ -1896,7 +2172,7 @@ export function App() {
                 onClick={() => setShowNotificationsModal(true)}
               >
                 <Bell size={17} />
-                {(notifications.some((n) => !n.read) || pendingRequestsCount > 0) && (
+                {(visibleNotifications.some((n) => !n.read) || pendingRequestsCount > 0) && (
                   <span
                     style={{
                       position: 'absolute',
@@ -2360,6 +2636,10 @@ export function App() {
             prefilledCode={prefilledCode}
             currentDeviceId={deviceId}
             pinUnlocked={pinUnlocked}
+            activeSubView={teamSubView}
+            onChangeSubView={handleChangeTeamSubView}
+            unreadChatCount={isTeamActive ? unreadChatCount : 0}
+            unreadDivider={unreadDivider}
             onSignIn={signInWithEmailPassword}
             onSignUp={signUpWithEmailPassword}
             onVerifyOtp={verifyEmailSignupOtp}
@@ -2531,14 +2811,34 @@ export function App() {
                 text: cleanText,
                 createdAt: new Date().toISOString(),
               };
+              const nextChat = mergeUniqueChatMessages(state.chatMessages ?? [], [
+                newMsg,
+              ]);
+              inFlightChatIdsRef.current.add(newMsg.id);
               setState((prev) => ({
                 ...prev,
                 chatMessages: mergeUniqueChatMessages(prev.chatMessages ?? [], [
                   newMsg,
                 ]),
               }));
+              commitChatSeen(nextChat, false);
               if (!isShowcaseMode && state.teamCode) {
-                void sendTeamChatMessageInSupabase(state.teamCode, newMsg);
+                void sendTeamChatMessageInSupabase(state.teamCode, newMsg).then((res) => {
+                  inFlightChatIdsRef.current.delete(newMsg.id);
+                  if (!res.ok) {
+                    setState((prev) => ({
+                      ...prev,
+                      chatMessages: mergeUniqueChatMessages(
+                        prev.chatMessages ?? [],
+                        [],
+                        newMsg.id
+                      ),
+                    }));
+                    notify(res.error || 'Message save nahi ho saka.');
+                  }
+                });
+              } else {
+                inFlightChatIdsRef.current.delete(newMsg.id);
               }
             }}
             onEditChatMessage={(messageId, nextText) => {
@@ -2546,11 +2846,18 @@ export function App() {
               if (!clean) return;
               const existing = (state.chatMessages ?? []).find((m) => m.id === messageId);
               if (!existing) return;
+              const canEditThis =
+                isChatMessageFromUser(existing, authUser?.id, deviceId) || isAdminUser;
+              if (!canEditThis) {
+                notify('Sirf apna message ya Admin koi bhi message edit kar sakta hai.');
+                return;
+              }
               const updatedMsg: TeamChatMessage = {
                 ...existing,
                 text: clean,
                 editedAt: new Date().toISOString(),
               };
+              inFlightChatIdsRef.current.add(messageId);
               setState((prev) => ({
                 ...prev,
                 chatMessages: (prev.chatMessages ?? []).map((m) =>
@@ -2558,7 +2865,20 @@ export function App() {
                 ),
               }));
               if (!isShowcaseMode && state.teamCode) {
-                void editTeamChatMessageInSupabase(state.teamCode, updatedMsg);
+                void editTeamChatMessageInSupabase(state.teamCode, updatedMsg).then((res) => {
+                  inFlightChatIdsRef.current.delete(messageId);
+                  if (!res.ok) {
+                    setState((prev) => ({
+                      ...prev,
+                      chatMessages: (prev.chatMessages ?? []).map((m) =>
+                        m.id === messageId ? existing : m
+                      ),
+                    }));
+                    notify(res.error || 'Message edit nahi ho saka.');
+                  }
+                });
+              } else {
+                inFlightChatIdsRef.current.delete(messageId);
               }
             }}
             onReportChatMessage={(messageId) => {
@@ -2571,6 +2891,7 @@ export function App() {
                 ...existing,
                 reportedBy: [...prevReports, reporterId],
               };
+              inFlightChatIdsRef.current.add(messageId);
               setState((prev) => ({
                 ...prev,
                 chatMessages: (prev.chatMessages ?? []).map((m) =>
@@ -2578,11 +2899,45 @@ export function App() {
                 ),
               }));
               if (!isShowcaseMode && state.teamCode) {
-                void editTeamChatMessageInSupabase(state.teamCode, updatedMsg);
+                void reportTeamChatMessageInSupabase(state.teamCode, messageId).then((res) => {
+                  inFlightChatIdsRef.current.delete(messageId);
+                  if (!res.ok) {
+                    setState((prev) => ({
+                      ...prev,
+                      chatMessages: (prev.chatMessages ?? []).map((m) =>
+                        m.id === messageId ? existing : m
+                      ),
+                    }));
+                    notify(res.error || 'Message report nahi ho saka.');
+                    return;
+                  }
+                  if (res.reportedBy) {
+                    setState((prev) => ({
+                      ...prev,
+                      chatMessages: (prev.chatMessages ?? []).map((m) =>
+                        m.id === messageId
+                          ? { ...m, reportedBy: res.reportedBy }
+                          : m
+                      ),
+                    }));
+                  }
+                  notify('Message Admin ko report kar diya gaya');
+                });
+              } else {
+                inFlightChatIdsRef.current.delete(messageId);
+                notify('Message Admin ko report kar diya gaya');
               }
-              notify('Message Admin ko report kar diya gaya');
             }}
             onDeleteChatMessage={(messageId) => {
+              const deletedMsg = (state.chatMessages ?? []).find((m) => m.id === messageId);
+              if (!deletedMsg) return;
+              const canDeleteThis =
+                isChatMessageFromUser(deletedMsg, authUser?.id, deviceId) || isAdminUser;
+              if (!canDeleteThis) {
+                notify('Sirf apna message ya Admin koi bhi message delete kar sakta hai.');
+                return;
+              }
+              inFlightChatIdsRef.current.add(messageId);
               setState((prev) => ({
                 ...prev,
                 chatMessages: mergeUniqueChatMessages(
@@ -2592,7 +2947,20 @@ export function App() {
                 ),
               }));
               if (!isShowcaseMode && state.teamCode) {
-                void deleteTeamChatMessageInSupabase(state.teamCode, messageId);
+                void deleteTeamChatMessageInSupabase(state.teamCode, messageId).then((res) => {
+                  inFlightChatIdsRef.current.delete(messageId);
+                  if (!res.ok && deletedMsg) {
+                    setState((prev) => ({
+                      ...prev,
+                      chatMessages: mergeUniqueChatMessages(prev.chatMessages ?? [], [
+                        deletedMsg,
+                      ]),
+                    }));
+                    notify(res.error || 'Message delete nahi ho saka.');
+                  }
+                });
+              } else {
+                inFlightChatIdsRef.current.delete(messageId);
               }
             }}
             onUpdateTeamMeta={(teamName, defaultMatchFee) =>
@@ -2653,7 +3021,7 @@ export function App() {
                 type="button"
                 className={`nav-btn ${tab === item.key ? 'active' : ''}`}
                 style={{ position: 'relative' }}
-                onClick={() => setTab(item.key)}
+                onClick={() => handleSelectTab(item.key)}
               >
                 <Icon size={20} />
                 <span className="nav-label">{item.label}</span>
@@ -2776,7 +3144,7 @@ export function App() {
 
       {showNotificationsModal && (
         <NotificationsModal
-          notifications={notifications}
+          notifications={visibleNotifications}
           pushEnabled={pushEnabled}
           onEnablePush={async () => {
             if (!('Notification' in window)) {
@@ -2788,11 +3156,40 @@ export function App() {
             setPushEnabled(granted);
             notify(granted ? 'Push notifications enabled!' : 'Permission denied');
           }}
-          onMarkAllRead={() =>
-            setNotifications((prev) => prev.map((n) => ({ ...n, read: true })))
-          }
-          onClearAll={() => setNotifications([])}
-          onJumpToTab={(targetTab) => setTab(targetTab)}
+          onMarkAllRead={() => {
+            setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
+            if (latestUnreadChat) {
+              setChatNotifState({
+                latestId: latestUnreadChat.id,
+                count: unreadChatMessages.length,
+                mode: 'read',
+              });
+            }
+          }}
+          onClearAll={() => {
+            setNotifications([]);
+            if (latestUnreadChat) {
+              setChatNotifState({
+                latestId: latestUnreadChat.id,
+                count: unreadChatMessages.length,
+                mode: 'cleared',
+              });
+            }
+          }}
+          onJumpToTab={(targetTab, targetSubView) => {
+            if (targetTab === 'team' && targetSubView) {
+              if (targetSubView === 'chat') {
+                commitChatSeen(state.chatMessages ?? [], true);
+              } else if (teamSubView === 'chat') {
+                commitChatSeen(state.chatMessages ?? [], false);
+                setUnreadDivider(null);
+              }
+              setTeamSubView(targetSubView);
+              setTab('team');
+              return;
+            }
+            handleSelectTab(targetTab);
+          }}
           onClose={() => setShowNotificationsModal(false)}
         />
       )}

@@ -166,6 +166,8 @@ export interface AppNotification {
   accent: 'green' | 'amber' | 'coral' | 'sky';
   read: boolean;
   tab?: 'home' | 'matches' | 'players' | 'finance' | 'team';
+  teamSubView?: 'manage' | 'requests' | 'chat';
+  kind?: 'chat' | 'request' | 'system';
   createdAt: string;
 }
 

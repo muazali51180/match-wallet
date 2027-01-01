@@ -45,6 +45,7 @@ import type { AuthSessionUser } from '../utils/supabaseClient';
 import { normalizeTeamCodeInput } from '../utils/teamCode';
 import {
   copyToClipboardSafe,
+  isChatMessageFromUser,
   openWhatsAppContactPicker,
   type SessionMode,
 } from '../utils/sync';
@@ -75,6 +76,10 @@ interface TeamTabProps {
   prefilledCode?: string | null;
   currentDeviceId: string;
   pinUnlocked: boolean;
+  activeSubView: 'manage' | 'requests' | 'chat';
+  onChangeSubView: (view: 'manage' | 'requests' | 'chat') => void;
+  unreadChatCount: number;
+  unreadDivider?: { messageId: string; count: number } | null;
   onSignIn: (
     email: string,
     password: string
@@ -142,6 +147,10 @@ export const TeamTab: React.FC<TeamTabProps> = ({
   prefilledCode,
   currentDeviceId,
   pinUnlocked,
+  activeSubView,
+  onChangeSubView,
+  unreadChatCount,
+  unreadDivider,
   onSignIn,
   onSignUp,
   onVerifyOtp,
@@ -196,8 +205,9 @@ export const TeamTab: React.FC<TeamTabProps> = ({
   const [loginName, setLoginName] = useState('');
   const [loginPin, setLoginPin] = useState('');
 
-  // Active Team views
-  const [subView, setSubView] = useState<'manage' | 'requests' | 'chat'>('manage');
+  // Active Team views (controlled by App so notifications & seen state stay synced)
+  const subView = activeSubView;
+  const setSubView = onChangeSubView;
   const [chatDraft, setChatDraft] = useState('');
   const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
   const [editingMsgText, setEditingMsgText] = useState('');
@@ -1511,9 +1521,26 @@ export const TeamTab: React.FC<TeamTabProps> = ({
           onClick={() => setSubView('chat')}
         >
           <MessageSquare size={14} /> Chat
-          {chatMessages.length > 0 && (
-            <span className="tabular-nums" style={{ fontSize: 11, opacity: 0.75 }}>
-              ({chatMessages.length})
+          {unreadChatCount > 0 && (
+            <span
+              className="tabular-nums"
+              aria-label={`${unreadChatCount} unread messages`}
+              style={{
+                minWidth: 18,
+                height: 18,
+                padding: '0 6px',
+                borderRadius: 999,
+                fontSize: 10.5,
+                fontWeight: 800,
+                backgroundColor: 'var(--fill-green)',
+                color: '#10210a',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                lineHeight: 1,
+              }}
+            >
+              {unreadChatCount > 99 ? '99+' : unreadChatCount}
             </span>
           )}
         </button>
@@ -1562,9 +1589,9 @@ export const TeamTab: React.FC<TeamTabProps> = ({
               </div>
             ) : (
               chatMessages.map((msg) => {
-                const isMine =
-                  (authUser?.id && msg.senderUserId === authUser.id) ||
-                  msg.senderDeviceId === currentDeviceId;
+                const isMine = isChatMessageFromUser(msg, authUser?.id, currentDeviceId);
+                const showUnreadDivider = unreadDivider?.messageId === msg.id;
+                const canEditMsg = isMine || isAdmin;
                 const canDelete = isMine || isAdmin;
                 const isEditingThis = editingMsgId === msg.id;
                 const selfReporterKey = authUser?.id || currentDeviceId;
@@ -1572,8 +1599,50 @@ export const TeamTab: React.FC<TeamTabProps> = ({
                 const reportCount = msg.reportedBy?.length ?? 0;
 
                 return (
+                  <React.Fragment key={msg.id}>
+                    {showUnreadDivider && (
+                      <div
+                        role="separator"
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 8,
+                          margin: '4px 0',
+                        }}
+                      >
+                        <span
+                          style={{
+                            flex: 1,
+                            height: 1,
+                            backgroundColor: 'var(--accent-green-border)',
+                          }}
+                        />
+                        <span
+                          className="tabular-nums"
+                          style={{
+                            fontSize: 11,
+                            fontWeight: 700,
+                            color: 'var(--accent-green)',
+                            backgroundColor: 'var(--accent-green-bg)',
+                            border: '1px solid var(--accent-green-border)',
+                            borderRadius: 999,
+                            padding: '2px 10px',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {unreadDivider.count}{' '}
+                          {unreadDivider.count === 1 ? 'unread message' : 'unread messages'}
+                        </span>
+                        <span
+                          style={{
+                            flex: 1,
+                            height: 1,
+                            backgroundColor: 'var(--accent-green-border)',
+                          }}
+                        />
+                      </div>
+                    )}
                   <div
-                    key={msg.id}
                     style={{
                       display: 'flex',
                       flexDirection: 'column',
@@ -1737,15 +1806,15 @@ export const TeamTab: React.FC<TeamTabProps> = ({
                             </span>
                           )}
 
-                          {isMine && !isEditingThis && (
+                          {canEditMsg && !isEditingThis && (
                             <button
                               type="button"
                               onClick={() => {
                                 setEditingMsgId(msg.id);
                                 setEditingMsgText(msg.text);
                               }}
-                              aria-label="Edit message"
-                              title="Edit message"
+                              aria-label={isMine ? 'Edit message' : 'Edit message as Admin'}
+                              title={isMine ? 'Edit message' : 'Edit message (Admin)'}
                               style={{
                                 background: 'none',
                                 border: 'none',
@@ -1784,8 +1853,8 @@ export const TeamTab: React.FC<TeamTabProps> = ({
                             <button
                               type="button"
                               onClick={() => onDeleteChatMessage(msg.id)}
-                              aria-label="Delete message"
-                              title="Delete message"
+                              aria-label={isMine ? 'Delete message' : 'Delete message as Admin'}
+                              title={isMine ? 'Delete message' : 'Delete message (Admin)'}
                               style={{
                                 background: 'none',
                                 border: 'none',
@@ -1803,6 +1872,7 @@ export const TeamTab: React.FC<TeamTabProps> = ({
                       </div>
                     </div>
                   </div>
+                  </React.Fragment>
                 );
               })
             )}

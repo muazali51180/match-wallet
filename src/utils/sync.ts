@@ -1,8 +1,106 @@
-import type { TeamRole, TeamState } from '../types/ledger';
+import type { TeamChatMessage, TeamRole, TeamState } from '../types/ledger';
 
 const STORAGE_KEY = 'paisatrack_team_state_v2';
 const DEVICE_ID_KEY = 'match_wallet_device_id_v1';
 const SESSION_KEY = 'match_wallet_session_v2';
+const CHAT_SEEN_PREFIX = 'match_wallet_chat_seen_v1';
+const MAX_SEEN_IDS = 200;
+
+export interface ChatSeenState {
+  lastSeenAt: string;
+  seenIds: string[];
+}
+
+function getChatSeenStorageKey(teamCode: string, userKey: string): string {
+  const cleanTeam = (teamCode || '').trim().toUpperCase();
+  const cleanUser = (userKey || 'local').trim();
+  return `${CHAT_SEEN_PREFIX}_${cleanTeam}_${cleanUser}`;
+}
+
+export function loadChatSeen(teamCode: string, userKey: string): ChatSeenState {
+  if (!teamCode) return { lastSeenAt: '', seenIds: [] };
+  try {
+    const raw = window.localStorage.getItem(getChatSeenStorageKey(teamCode, userKey));
+    if (!raw) return { lastSeenAt: '', seenIds: [] };
+    const parsed = JSON.parse(raw) as Partial<ChatSeenState>;
+    return {
+      lastSeenAt: typeof parsed.lastSeenAt === 'string' ? parsed.lastSeenAt : '',
+      seenIds: Array.isArray(parsed.seenIds)
+        ? parsed.seenIds.filter((id): id is string => typeof id === 'string').slice(-MAX_SEEN_IDS)
+        : [],
+    };
+  } catch {
+    return { lastSeenAt: '', seenIds: [] };
+  }
+}
+
+export function saveChatSeen(teamCode: string, userKey: string, seen: ChatSeenState): void {
+  if (!teamCode) return;
+  try {
+    window.localStorage.setItem(
+      getChatSeenStorageKey(teamCode, userKey),
+      JSON.stringify({
+        lastSeenAt: seen.lastSeenAt,
+        seenIds: seen.seenIds.slice(-MAX_SEEN_IDS),
+      })
+    );
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function isChatMessageFromUser(
+  msg: TeamChatMessage,
+  authUserId?: string,
+  deviceId?: string
+): boolean {
+  if (authUserId && msg.senderUserId === authUserId) return true;
+  if (deviceId && msg.senderDeviceId === deviceId) return true;
+  return false;
+}
+
+export function isChatMessageUnread(
+  msg: TeamChatMessage,
+  seen: ChatSeenState,
+  authUserId?: string,
+  deviceId?: string
+): boolean {
+  if (!msg || !msg.id) return false;
+  if (isChatMessageFromUser(msg, authUserId, deviceId)) return false;
+  if (seen.seenIds.includes(msg.id)) return false;
+  if (seen.lastSeenAt && msg.createdAt && msg.createdAt <= seen.lastSeenAt) return false;
+  return true;
+}
+
+export function getUnreadChatMessages(
+  messages: TeamChatMessage[] = [],
+  seen: ChatSeenState,
+  authUserId?: string,
+  deviceId?: string
+): TeamChatMessage[] {
+  return messages.filter((msg) => isChatMessageUnread(msg, seen, authUserId, deviceId));
+}
+
+export function advanceChatSeen(
+  prev: ChatSeenState,
+  messages: TeamChatMessage[] = []
+): ChatSeenState {
+  let lastSeenAt = prev.lastSeenAt;
+  const seenSet = new Set(prev.seenIds);
+  for (const msg of messages) {
+    if (!msg || !msg.id) continue;
+    seenSet.add(msg.id);
+    if (msg.createdAt && (!lastSeenAt || msg.createdAt > lastSeenAt)) {
+      lastSeenAt = msg.createdAt;
+    }
+  }
+  const seenIds = Array.from(seenSet).slice(-MAX_SEEN_IDS);
+  const unchanged =
+    lastSeenAt === prev.lastSeenAt &&
+    seenIds.length === prev.seenIds.length &&
+    seenIds.every((id, idx) => id === prev.seenIds[idx]);
+  return unchanged ? prev : { lastSeenAt, seenIds };
+}
 
 export type SessionMode = 'unset' | 'active' | 'pending' | 'rejected';
 

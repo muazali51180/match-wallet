@@ -244,7 +244,7 @@ export const NotificationsModal: React.FC<{
   onEnablePush: () => Promise<void>;
   onMarkAllRead: () => void;
   onClearAll: () => void;
-  onJumpToTab: (tab: NavTab) => void;
+  onJumpToTab: (tab: NavTab, teamSubView?: 'manage' | 'requests' | 'chat') => void;
   onClose: () => void;
 }> = ({
   notifications,
@@ -319,7 +319,7 @@ export const NotificationsModal: React.FC<{
                   }}
                   onClick={() => {
                     if (n.tab) {
-                      onJumpToTab(n.tab);
+                      onJumpToTab(n.tab, n.teamSubView);
                       onClose();
                     }
                   }}

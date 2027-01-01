@@ -284,13 +284,44 @@ create policy "Approved members send team chat as themselves"
   );
 
 drop policy if exists "Sender edits own chat or approved member reports" on public.match_wallet_messages;
-create policy "Sender edits own chat or approved member reports"
+drop policy if exists "Sender edits own chat message" on public.match_wallet_messages;
+drop policy if exists "Sender or admin edits chat message" on public.match_wallet_messages;
+create policy "Sender or admin edits chat message"
   on public.match_wallet_messages for update to authenticated
   using (
-    sender_user_id = (select auth.uid())
-    or public.mw_is_approved_member(team_code)
+    (sender_user_id = (select auth.uid()) and public.mw_is_approved_member(team_code))
+    or public.mw_is_admin(team_code)
   )
-  with check (public.mw_is_approved_member(team_code));
+  with check (
+    (sender_user_id = (select auth.uid()) and public.mw_is_approved_member(team_code))
+    or public.mw_is_admin(team_code)
+  );
+
+-- Prevent spoofing sender metadata/ownership/timestamps when editing a message
+create or replace function public.mw_guard_message_updates()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if new.id is distinct from old.id
+     or new.team_code is distinct from old.team_code
+     or new.sender_user_id is distinct from old.sender_user_id
+     or new.sender_name is distinct from old.sender_name
+     or new.sender_role is distinct from old.sender_role
+     or new.avatar_color is distinct from old.avatar_color
+     or new.created_at is distinct from old.created_at then
+    raise exception 'Cannot modify message sender or metadata';
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_mw_guard_message_updates on public.match_wallet_messages;
+create trigger trg_mw_guard_message_updates
+  before update on public.match_wallet_messages
+  for each row execute function public.mw_guard_message_updates();
 
 drop policy if exists "Sender or admin deletes chat message" on public.match_wallet_messages;
 create policy "Sender or admin deletes chat message"
@@ -299,6 +330,44 @@ create policy "Sender or admin deletes chat message"
     sender_user_id = (select auth.uid())
     or public.mw_is_admin(team_code)
   );
+
+-- Atomic message report RPC (approved members can report without editing body/edited_at)
+create or replace function public.report_team_chat_message(
+  p_team_code text,
+  p_message_id text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_uid uuid := (select auth.uid());
+  v_code text := upper(trim(coalesce(p_team_code, '')));
+  v_reports jsonb;
+begin
+  if v_uid is null or not public.mw_is_approved_member(v_code) then
+    return jsonb_build_object('ok', false, 'error', 'Not authorized.');
+  end if;
+
+  update public.match_wallet_messages
+     set reported_by = case
+       when coalesce(reported_by, '[]'::jsonb) ? (v_uid::text) then coalesce(reported_by, '[]'::jsonb)
+       else coalesce(reported_by, '[]'::jsonb) || to_jsonb(v_uid::text)
+     end
+   where team_code = v_code
+     and id = p_message_id
+  returning reported_by into v_reports;
+
+  if not found then
+    return jsonb_build_object('ok', false, 'error', 'Message not found.');
+  end if;
+
+  return jsonb_build_object('ok', true, 'reported_by', v_reports);
+end;
+$$;
+
+grant execute on function public.report_team_chat_message(text, text) to authenticated;
 
 -- 7. Trigger: Prevent Non-Admin Editors from Tampering with Admin Columns or Active Role
 create or replace function public.mw_guard_team_updates()

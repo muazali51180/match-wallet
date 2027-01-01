@@ -300,11 +300,66 @@ export async function signOutAuth(): Promise<void> {
 
 function stripSensitiveClientFields(state: TeamState): Record<string, unknown> {
   const clone: Record<string, unknown> = { ...state };
-  // Never force activeUserRole or sync plaintext/hash PIN secrets in shared JSON!
+  // Never force activeUserRole, expose PIN secrets, or bloat shared ledger JSON with chat history
   delete clone.activeUserRole;
   delete clone.ownerPin;
   delete clone.ownerPinHash;
+  delete clone.chatMessages;
   return clone;
+}
+
+interface MessageRow {
+  id: string;
+  sender_user_id?: string | null;
+  sender_name: string;
+  sender_role?: string | null;
+  avatar_color?: string | null;
+  body: string;
+  edited_at?: string | null;
+  reported_by?: unknown;
+  created_at: string;
+}
+
+function mapMessageRowToChatMessage(row: MessageRow): TeamChatMessage {
+  const reportedBy = Array.isArray(row.reported_by)
+    ? row.reported_by.filter((id): id is string => typeof id === 'string')
+    : undefined;
+  return {
+    id: row.id,
+    senderUserId: row.sender_user_id || undefined,
+    senderDeviceId: row.sender_user_id || '',
+    senderName: row.sender_name || 'Player',
+    senderRole: mapAccessRoleToTeamRole(row.sender_role || undefined),
+    avatarColor: row.avatar_color || AVATAR_COLORS[0],
+    text: row.body,
+    editedAt: row.edited_at || undefined,
+    reportedBy,
+    createdAt: row.created_at,
+  };
+}
+
+export async function fetchTeamChatMessages(
+  teamCode: string
+): Promise<{ messages: TeamChatMessage[] | null; error?: string }> {
+  try {
+    const client = getSupabase();
+    const cleanCode = normalizeTeamCodeInput(teamCode);
+    const { data, error } = await client
+      .from(MESSAGES_TABLE)
+      .select('id, sender_user_id, sender_name, sender_role, avatar_color, body, edited_at, reported_by, created_at')
+      .eq('team_code', cleanCode)
+      .order('created_at', { ascending: false })
+      .limit(MAX_CHAT_HISTORY);
+
+    if (error) return { messages: null, error: error.message };
+    const rows = Array.isArray(data) ? (data as MessageRow[]) : [];
+    return { messages: rows.reverse().map(mapMessageRowToChatMessage) };
+  } catch (err) {
+    return {
+      messages: null,
+      error: err instanceof Error ? err.message : 'Chat fetch failed',
+    };
+  }
 }
 
 export function mergeUniqueChatMessages(
@@ -974,12 +1029,16 @@ export async function pullTeamFromSupabase(
   try {
     const client = getSupabase();
     const cleanCode = normalizeTeamCodeInput(teamCode);
-    const { data, error } = await client
-      .from(TEAMS_TABLE)
-      .select('payload, admin_user_id, join_locked, updated_at')
-      .eq('team_code', cleanCode)
-      .maybeSingle();
+    const [teamRes, messagesRes] = await Promise.all([
+      client
+        .from(TEAMS_TABLE)
+        .select('payload, admin_user_id, join_locked, updated_at')
+        .eq('team_code', cleanCode)
+        .maybeSingle(),
+      fetchTeamChatMessages(cleanCode),
+    ]);
 
+    const { data, error } = teamRes;
     if (error) return { state: null, error: error.message };
     if (!data?.payload) return { state: null };
 
@@ -989,6 +1048,9 @@ export async function pullTeamFromSupabase(
     }
     if (typeof data.join_locked === 'boolean') {
       payload.joinLocked = data.join_locked;
+    }
+    if (messagesRes.messages !== null) {
+      payload.chatMessages = messagesRes.messages;
     }
 
     if (v2SchemaSupported !== false) {
@@ -1119,6 +1181,51 @@ export function subscribeToTeamRealtime(
         scheduleMergedPull();
       }
     )
+    .on(
+      'postgres_changes',
+      {
+        event: 'INSERT',
+        schema: 'public',
+        table: MESSAGES_TABLE,
+        filter: `team_code=eq.${normalized}`,
+      },
+      (payload) => {
+        const row = payload.new as MessageRow | undefined;
+        if (row && row.id && row.body && onBroadcastChat) {
+          onBroadcastChat(mapMessageRowToChatMessage(row));
+        }
+      }
+    )
+    .on(
+      'postgres_changes',
+      {
+        event: 'UPDATE',
+        schema: 'public',
+        table: MESSAGES_TABLE,
+        filter: `team_code=eq.${normalized}`,
+      },
+      (payload) => {
+        const row = payload.new as MessageRow | undefined;
+        if (row && row.id && row.body && onBroadcastChatEdit) {
+          onBroadcastChatEdit(mapMessageRowToChatMessage(row));
+        }
+      }
+    )
+    .on(
+      'postgres_changes',
+      {
+        event: 'DELETE',
+        schema: 'public',
+        table: MESSAGES_TABLE,
+        filter: `team_code=eq.${normalized}`,
+      },
+      (payload) => {
+        const oldRow = payload.old as { id?: string } | undefined;
+        if (oldRow?.id && onBroadcastChatDelete) {
+          onBroadcastChatDelete(oldRow.id);
+        }
+      }
+    )
     .on('broadcast', { event: 'chat_message' }, (eventPayload) => {
       const msg = eventPayload.payload as TeamChatMessage | undefined;
       if (msg && msg.id && msg.text && onBroadcastChat) {
@@ -1165,58 +1272,38 @@ export async function sendTeamChatMessageInSupabase(
       return { ok: false, error: 'Empty message' };
     }
 
+    const senderUid = msg.senderUserId || (await getCurrentAuthUser())?.id;
+    if (!senderUid) {
+      return { ok: false, error: 'Please sign in to send messages.' };
+    }
+
+    const { error } = await client.from(MESSAGES_TABLE).upsert(
+      {
+        id: msg.id,
+        team_code: cleanCode,
+        sender_user_id: senderUid,
+        sender_name: msg.senderName,
+        sender_role: mapTeamRoleToAccessRole(msg.senderRole),
+        avatar_color: msg.avatarColor,
+        body: msg.text,
+        created_at: msg.createdAt,
+      },
+      { onConflict: 'id' }
+    );
+
+    if (error) {
+      return { ok: false, error: error.message };
+    }
+
     const activeChan = activeRoomChannels.get(cleanCode);
     if (activeChan) {
       void activeChan.send({
         type: 'broadcast',
         event: 'chat_message',
-        payload: msg,
+        payload: { ...msg, senderUserId: senderUid },
       });
     }
 
-    if (v2SchemaSupported === true && msg.senderUserId) {
-      await client.from(MESSAGES_TABLE).upsert(
-        {
-          id: msg.id,
-          team_code: cleanCode,
-          sender_user_id: msg.senderUserId,
-          sender_name: msg.senderName,
-          sender_role: msg.senderRole,
-          avatar_color: msg.avatarColor,
-          body: msg.text,
-          created_at: msg.createdAt,
-        },
-        { onConflict: 'id' }
-      );
-    }
-
-    const { data, error } = await client
-      .from(TEAMS_TABLE)
-      .select('payload')
-      .eq('team_code', cleanCode)
-      .maybeSingle();
-
-    if (error || !data?.payload) {
-      return { ok: false, error: error?.message || 'Team not found' };
-    }
-
-    const remote = data.payload as TeamState;
-    const mergedChat = mergeUniqueChatMessages(remote.chatMessages || [], [msg]);
-    const nextStamp = new Date().toISOString();
-
-    const { error: updErr } = await client
-      .from(TEAMS_TABLE)
-      .update({
-        payload: stripSensitiveClientFields({
-          ...remote,
-          chatMessages: mergedChat,
-          updatedAt: nextStamp,
-        }),
-        updated_at: nextStamp,
-      })
-      .eq('team_code', cleanCode);
-
-    if (updErr) return { ok: false, error: updErr.message };
     return { ok: true };
   } catch (err) {
     return {
@@ -1229,71 +1316,95 @@ export async function sendTeamChatMessageInSupabase(
 export async function editTeamChatMessageInSupabase(
   teamCode: string,
   updatedMsg: TeamChatMessage
-): Promise<void> {
+): Promise<{ ok: boolean; error?: string }> {
   try {
     const client = getSupabase();
     const cleanCode = normalizeTeamCodeInput(teamCode);
+    const editedAt = updatedMsg.editedAt || new Date().toISOString();
+
+    const { error } = await client
+      .from(MESSAGES_TABLE)
+      .update({
+        body: updatedMsg.text,
+        edited_at: editedAt,
+      })
+      .eq('team_code', cleanCode)
+      .eq('id', updatedMsg.id);
+
+    if (error) {
+      return { ok: false, error: error.message };
+    }
 
     const activeChan = activeRoomChannels.get(cleanCode);
     if (activeChan) {
       void activeChan.send({
         type: 'broadcast',
         event: 'chat_edit',
-        payload: updatedMsg,
+        payload: { ...updatedMsg, editedAt },
       });
     }
 
-    if (v2SchemaSupported === true) {
-      void client
-        .from(MESSAGES_TABLE)
-        .update({
-          body: updatedMsg.text,
-          edited_at: updatedMsg.editedAt || new Date().toISOString(),
-        })
-        .eq('team_code', cleanCode)
-        .eq('id', updatedMsg.id)
-        .then(
-          () => undefined,
-          () => undefined
-        );
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Chat edit failed',
+    };
+  }
+}
+
+export async function reportTeamChatMessageInSupabase(
+  teamCode: string,
+  messageId: string
+): Promise<{ ok: boolean; reportedBy?: string[]; error?: string }> {
+  try {
+    const client = getSupabase();
+    const cleanCode = normalizeTeamCodeInput(teamCode);
+
+    const { data, error } = await client.rpc('report_team_chat_message', {
+      p_team_code: cleanCode,
+      p_message_id: messageId,
+    });
+
+    if (error) {
+      return { ok: false, error: error.message };
     }
 
-    const { data } = await client
-      .from(TEAMS_TABLE)
-      .select('payload')
-      .eq('team_code', cleanCode)
-      .maybeSingle();
+    const res = data as { ok?: boolean; reported_by?: unknown; error?: string } | null;
+    if (!res?.ok) {
+      return { ok: false, error: res?.error || 'Could not report message.' };
+    }
 
-    if (!data?.payload) return;
-    const remote = data.payload as TeamState;
-    const nextChat = (remote.chatMessages || []).map((m) =>
-      m.id === updatedMsg.id ? updatedMsg : m
-    );
-    const nextStamp = new Date().toISOString();
+    const reportedBy = Array.isArray(res.reported_by)
+      ? res.reported_by.filter((id): id is string => typeof id === 'string')
+      : undefined;
 
-    await client
-      .from(TEAMS_TABLE)
-      .update({
-        payload: stripSensitiveClientFields({
-          ...remote,
-          chatMessages: nextChat,
-          updatedAt: nextStamp,
-        }),
-        updated_at: nextStamp,
-      })
-      .eq('team_code', cleanCode);
-  } catch {
-    // Ignore transient chat edit error
+    return { ok: true, reportedBy };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Could not report message.',
+    };
   }
 }
 
 export async function deleteTeamChatMessageInSupabase(
   teamCode: string,
   messageId: string
-): Promise<void> {
+): Promise<{ ok: boolean; error?: string }> {
   try {
     const client = getSupabase();
     const cleanCode = normalizeTeamCodeInput(teamCode);
+
+    const { error } = await client
+      .from(MESSAGES_TABLE)
+      .delete()
+      .eq('team_code', cleanCode)
+      .eq('id', messageId);
+
+    if (error) {
+      return { ok: false, error: error.message };
+    }
 
     const activeChan = activeRoomChannels.get(cleanCode);
     if (activeChan) {
@@ -1304,45 +1415,11 @@ export async function deleteTeamChatMessageInSupabase(
       });
     }
 
-    if (v2SchemaSupported === true) {
-      void client
-        .from(MESSAGES_TABLE)
-        .delete()
-        .eq('team_code', cleanCode)
-        .eq('id', messageId)
-        .then(
-          () => undefined,
-          () => undefined
-        );
-    }
-
-    const { data } = await client
-      .from(TEAMS_TABLE)
-      .select('payload')
-      .eq('team_code', cleanCode)
-      .maybeSingle();
-
-    if (!data?.payload) return;
-    const remote = data.payload as TeamState;
-    const filtered = mergeUniqueChatMessages(
-      remote.chatMessages || [],
-      [],
-      messageId
-    );
-    const nextStamp = new Date().toISOString();
-
-    await client
-      .from(TEAMS_TABLE)
-      .update({
-        payload: stripSensitiveClientFields({
-          ...remote,
-          chatMessages: filtered,
-          updatedAt: nextStamp,
-        }),
-        updated_at: nextStamp,
-      })
-      .eq('team_code', cleanCode);
-  } catch {
-    // Ignore transient delete error
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Chat delete failed',
+    };
   }
 }
