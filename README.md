@@ -6,7 +6,7 @@
 
   <p>
     <a href="https://muazali51180.github.io/match-wallet/"><img src="https://img.shields.io/badge/Live_App_(iPhone_%26_Web)-Open_Now-C2F542?style=for-the-badge&logo=apple&logoColor=10210A" alt="Open Live App" /></a>
-    <a href="https://github.com/muazali51180/match-wallet/releases/latest/download/MatchWallet.apk"><img src="https://img.shields.io/badge/Download_Android_APK-v1.0.0_(258_KB)-1A9A5C?style=for-the-badge&logo=android&logoColor=white" alt="Download Android APK" /></a>
+    <a href="https://github.com/muazali51180/match-wallet/releases/latest/download/MatchWallet.apk"><img src="https://img.shields.io/badge/Download_Android_APK-v2.0.0_(258_KB)-1A9A5C?style=for-the-badge&logo=android&logoColor=white" alt="Download Android APK" /></a>
     <a href="https://muazali51180.github.io/match-wallet/?showcase=1"><img src="https://img.shields.io/badge/Interactive_Preview-Demo_Mode-3ECF8E?style=for-the-badge&logo=supabase&logoColor=black" alt="Interactive Demo" /></a>
   </p>
 </div>
