@@ -40,6 +40,28 @@ let supabaseSingleton: SupabaseClient | null = null;
 let v2SchemaSupported: boolean | null = null;
 const activeRoomChannels = new Map<string, RealtimeChannel>();
 
+export const isSupabaseConfigured = Boolean(SUPABASE_URL && SUPABASE_ANON_KEY);
+
+function isSchemaMissingError(err: { code?: string; message?: string } | null | undefined): boolean {
+  if (!err) return false;
+  const code = (err.code || '').toUpperCase();
+  if (code === 'PGRST202' || code === 'PGRST205' || code === '42883' || code === '42P01') {
+    return true;
+  }
+  const msg = (err.message || '').toLowerCase();
+  return (
+    msg.includes('could not find the function') ||
+    msg.includes('could not find the table') ||
+    msg.includes('does not exist')
+  );
+}
+
+function noteSchemaError(err: { code?: string; message?: string } | null | undefined): void {
+  if (isSchemaMissingError(err)) {
+    v2SchemaSupported = false;
+  }
+}
+
 function getSupabase(): SupabaseClient {
   if (!supabaseSingleton) {
     supabaseSingleton = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
@@ -414,7 +436,7 @@ async function generateSupabaseVerifiedTeamCode(client: SupabaseClient): Promise
       return rpcRes.data.trim().toUpperCase();
     }
     if (rpcRes.error) {
-      v2SchemaSupported = false;
+      noteSchemaError(rpcRes.error);
     }
   }
 
@@ -538,6 +560,9 @@ export async function createTeamInSupabase(params: {
         }
         if (rpcObj.error) return { ok: false, error: rpcObj.error };
       } else if (rpc.error) {
+        if (!isSchemaMissingError(rpc.error)) {
+          return { ok: false, error: rpc.error.message };
+        }
         v2SchemaSupported = false;
       }
     }
@@ -634,6 +659,9 @@ export async function submitJoinRequestInSupabase(params: {
         };
       }
       if (rpcJoin.error) {
+        if (!isSchemaMissingError(rpcJoin.error)) {
+          return { ok: false, error: rpcJoin.error.message };
+        }
         v2SchemaSupported = false;
       }
     }
@@ -680,7 +708,7 @@ export async function submitJoinRequestInSupabase(params: {
       existingIdx >= 0
         ? {
             ...members[existingIdx],
-            userId: params.authUser?.id,
+            userId: effectiveUser.id,
             name: cleanName,
             role: 'viewer',
             permissions: { collectFees: false, addExpenses: false, managePlayers: false },
@@ -689,7 +717,7 @@ export async function submitJoinRequestInSupabase(params: {
           }
         : {
             id: `tm-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
-            userId: params.authUser?.id,
+            userId: effectiveUser.id,
             deviceId: params.deviceId,
             name: cleanName,
             tag: 'Player',
@@ -750,16 +778,23 @@ export async function setAdminPinInSupabase(
       p_new_pin: newPin || '',
     });
     if (rpc.error) {
-      v2SchemaSupported = false;
-      return { ok: true };
+      if (isSchemaMissingError(rpc.error)) {
+        v2SchemaSupported = false;
+        return { ok: true };
+      }
+      return { ok: false, error: rpc.error.message };
     }
+    v2SchemaSupported = true;
     const res = rpc.data as { ok?: boolean; error?: string } | null;
     if (res && res.ok === false) {
       return { ok: false, error: res.error || 'Could not update PIN' };
     }
     return { ok: true };
-  } catch {
-    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Could not update PIN',
+    };
   }
 }
 
@@ -812,6 +847,9 @@ export async function verifyAdminPinInSupabase(params: {
         };
       }
       if (rpcPin.error) {
+        if (!isSchemaMissingError(rpcPin.error)) {
+          return { ok: false, error: rpcPin.error.message };
+        }
         v2SchemaSupported = false;
       }
     }
@@ -858,7 +896,7 @@ export async function checkMyMembershipStatus(
         memberName: r.member_name,
       };
     }
-    if (memErr) v2SchemaSupported = false;
+    if (memErr) noteSchemaError(memErr);
   }
 
   const { data } = await client
@@ -946,6 +984,7 @@ export async function pushTeamToSupabase(
   ok: boolean;
   conflict?: boolean;
   remoteState?: TeamState;
+  remoteUpdatedAt?: string;
   error?: string;
 }> {
   try {
@@ -954,9 +993,9 @@ export async function pushTeamToSupabase(
     if (!cleanCode) return { ok: false, error: 'Missing team code' };
 
     const checkEmptyGuard = !opts?.allowEmpty && isEmptyTeamLedger(state);
-    const checkConcurrencyGuard = Boolean(opts?.expectedUpdatedAt);
+    let exactExpectedDbStamp: string | undefined;
 
-    if (checkEmptyGuard || checkConcurrencyGuard) {
+    if (checkEmptyGuard || opts?.expectedUpdatedAt) {
       const { data: remoteRow, error: checkErr } = await client
         .from(TEAMS_TABLE)
         .select('payload, updated_at')
@@ -967,18 +1006,23 @@ export async function pushTeamToSupabase(
 
       if (remoteRow?.payload) {
         const remotePayload = remoteRow.payload as TeamState;
+        const rowDbStamp =
+          typeof remoteRow.updated_at === 'string' ? remoteRow.updated_at : undefined;
+        exactExpectedDbStamp = rowDbStamp;
+
         if (checkEmptyGuard && !isEmptyTeamLedger(remotePayload)) {
           const fresh = await pullTeamFromSupabase(cleanCode);
           return {
             ok: false,
             conflict: true,
             remoteState: fresh.state || remotePayload,
+            remoteUpdatedAt: fresh.remoteUpdatedAt,
             error: 'Refused empty overwrite of existing team data.',
           };
         }
 
-        if (opts?.expectedUpdatedAt && remoteRow.updated_at) {
-          const remoteMs = Date.parse(remoteRow.updated_at as string);
+        if (opts?.expectedUpdatedAt && rowDbStamp) {
+          const remoteMs = Date.parse(rowDbStamp);
           const expectedMs = Date.parse(opts.expectedUpdatedAt);
           if (
             Number.isFinite(remoteMs) &&
@@ -990,6 +1034,7 @@ export async function pushTeamToSupabase(
               ok: false,
               conflict: true,
               remoteState: fresh.state || remotePayload,
+              remoteUpdatedAt: fresh.remoteUpdatedAt,
               error: 'Another teammate updated this team just now.',
             };
           }
@@ -997,13 +1042,14 @@ export async function pushTeamToSupabase(
       }
     }
 
-    // CRITICAL FIX #4: Never force activeUserRole: 'admin' or expose PIN hashes in shared state!
+    // CRITICAL FIX: Never force activeUserRole: 'admin' or expose PIN hashes/chat in shared state!
     const sanitized = stripSensitiveClientFields({
       ...state,
       teamCode: cleanCode,
     });
 
-    const { error } = await client
+    // Atomic optimistic concurrency update: only succeeds if updated_at still matches
+    let updQuery = client
       .from(TEAMS_TABLE)
       .update({
         team_name: state.teamName,
@@ -1013,8 +1059,36 @@ export async function pushTeamToSupabase(
       })
       .eq('team_code', cleanCode);
 
+    if (opts?.expectedUpdatedAt && exactExpectedDbStamp) {
+      updQuery = updQuery.eq('updated_at', exactExpectedDbStamp);
+    }
+
+    const { data: updatedRow, error } = await updQuery
+      .select('updated_at')
+      .maybeSingle();
+
     if (error) return { ok: false, error: error.message };
-    return { ok: true };
+
+    if (!updatedRow && opts?.expectedUpdatedAt && exactExpectedDbStamp) {
+      const fresh = await pullTeamFromSupabase(cleanCode);
+      if (fresh.state) {
+        return {
+          ok: false,
+          conflict: true,
+          remoteState: fresh.state,
+          remoteUpdatedAt: fresh.remoteUpdatedAt,
+          error: 'Another teammate updated this team just now.',
+        };
+      }
+    }
+
+    return {
+      ok: true,
+      remoteUpdatedAt:
+        typeof updatedRow?.updated_at === 'string'
+          ? updatedRow.updated_at
+          : state.updatedAt,
+    };
   } catch (err) {
     return {
       ok: false,
@@ -1025,7 +1099,7 @@ export async function pushTeamToSupabase(
 
 export async function pullTeamFromSupabase(
   teamCode: string
-): Promise<{ state: TeamState | null; error?: string }> {
+): Promise<{ state: TeamState | null; remoteUpdatedAt?: string; error?: string }> {
   try {
     const client = getSupabase();
     const cleanCode = normalizeTeamCodeInput(teamCode);
@@ -1061,7 +1135,7 @@ export async function pullTeamFromSupabase(
           .eq('team_code', cleanCode);
 
         if (memErr) {
-          v2SchemaSupported = false;
+          noteSchemaError(memErr);
         } else if (Array.isArray(memberRows) && memberRows.length > 0) {
           v2SchemaSupported = true;
           const merged = [...(payload.teamMembers || [])];
@@ -1103,11 +1177,15 @@ export async function pullTeamFromSupabase(
           payload.teamMembers = merged;
         }
       } catch {
-        v2SchemaSupported = false;
+        // Ignore transient member table read error
       }
     }
 
-    return { state: payload };
+    return {
+      state: payload,
+      remoteUpdatedAt:
+        typeof data.updated_at === 'string' ? data.updated_at : payload.updatedAt,
+    };
   } catch (err) {
     return {
       state: null,
@@ -1259,6 +1337,44 @@ export function subscribeToTeamRealtime(
     }
     void client.removeChannel(channel);
   };
+}
+
+export async function fetchMyChatLastSeen(
+  teamCode: string,
+  authUserId?: string
+): Promise<string | null> {
+  if (!teamCode || !authUserId) return null;
+  try {
+    const client = getSupabase();
+    const cleanCode = normalizeTeamCodeInput(teamCode);
+    const { data, error } = await client
+      .from(MEMBERS_TABLE)
+      .select('chat_last_seen_at')
+      .eq('team_code', cleanCode)
+      .eq('user_id', authUserId)
+      .maybeSingle();
+    if (error || !data) return null;
+    const raw = (data as { chat_last_seen_at?: string | null }).chat_last_seen_at;
+    return typeof raw === 'string' && raw.trim() ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function markTeamChatSeenInSupabase(
+  teamCode: string,
+  seenAtIso: string
+): Promise<void> {
+  if (!teamCode || !seenAtIso) return;
+  try {
+    const client = getSupabase();
+    await client.rpc('mark_team_chat_seen', {
+      p_team_code: normalizeTeamCodeInput(teamCode),
+      p_seen_at: seenAtIso,
+    });
+  } catch {
+    // Optional best-effort sync; localStorage always remains immediate source
+  }
 }
 
 export async function sendTeamChatMessageInSupabase(

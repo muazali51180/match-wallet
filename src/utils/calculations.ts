@@ -361,3 +361,47 @@ export function generateWhatsAppSummary(state: TeamState, match?: MatchRecord): 
 
   return lines.join('\n');
 }
+
+/**
+ * Reconciles split payment chunks when a player's paidAmount is adjusted.
+ * - Increases append a new chunk to `holderId`.
+ * - Decreases trim from the most recent chunk(s) so prior wallet balances remain accurate.
+ * - Unchanged amounts preserve existing chunks intact.
+ */
+export function reconcilePaymentChunks(
+  prevPayments: { amount: number; holderId: string; date: string }[],
+  nextPaidAmount: number,
+  holderId: string,
+  date: string
+): { amount: number; holderId: string; date: string }[] {
+  const safeTarget = Math.max(0, Math.round(nextPaidAmount));
+  if (safeTarget <= 0) return [];
+
+  const validPrev = prevPayments.filter((c) => c.amount > 0 && c.holderId);
+  if (validPrev.length === 0) {
+    return [{ amount: safeTarget, holderId, date }];
+  }
+
+  const currentTotal = validPrev.reduce((sum, c) => sum + c.amount, 0);
+  if (safeTarget === currentTotal) {
+    return validPrev;
+  }
+  if (safeTarget > currentTotal) {
+    return [...validPrev, { amount: safeTarget - currentTotal, holderId, date }];
+  }
+
+  // Trim excess from the end without collapsing earlier wallet splits
+  let toRemove = currentTotal - safeTarget;
+  const trimmed = [...validPrev];
+  while (toRemove > 0 && trimmed.length > 0) {
+    const last = trimmed[trimmed.length - 1];
+    if (last.amount <= toRemove) {
+      toRemove -= last.amount;
+      trimmed.pop();
+    } else {
+      trimmed[trimmed.length - 1] = { ...last, amount: last.amount - toRemove };
+      toRemove = 0;
+    }
+  }
+  return trimmed;
+}

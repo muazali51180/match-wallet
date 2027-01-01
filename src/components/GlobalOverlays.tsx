@@ -63,7 +63,7 @@ export const GlobalSearchModal: React.FC<{
 
   return (
     <div className="sheet-backdrop" onClick={onClose}>
-      <div className="sheet-panel stack-md" onClick={(e) => e.stopPropagation()}>
+      <div className="sheet-panel stack-md" role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()}>
         <div className="row-between">
           <h2 className="section-title">
             <Search size={18} style={{ color: 'var(--accent-green)' }} /> Smart Search
@@ -260,7 +260,7 @@ export const NotificationsModal: React.FC<{
 
   return (
     <div className="sheet-backdrop" onClick={onClose}>
-      <div className="sheet-panel stack-md" onClick={(e) => e.stopPropagation()}>
+      <div className="sheet-panel stack-md" role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()}>
         <div className="row-between">
           <h2 className="section-title">
             <Bell size={18} style={{ color: 'var(--accent-amber)' }} /> Notifications
@@ -399,7 +399,7 @@ export const ActivityLogsModal: React.FC<{
 
   return (
     <div className="sheet-backdrop" onClick={onClose}>
-      <div className="sheet-panel stack-md" onClick={(e) => e.stopPropagation()}>
+      <div className="sheet-panel stack-md" role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()}>
         <div className="row-between">
           <h2 className="section-title">
             <History size={18} style={{ color: 'var(--accent-sky)' }} /> Activity Logs ({logs.length})
@@ -531,7 +531,7 @@ export const ExportReportsModal: React.FC<{
 
   return (
     <div className="sheet-backdrop" onClick={onClose}>
-      <div className="sheet-panel stack-md" onClick={(e) => e.stopPropagation()}>
+      <div className="sheet-panel stack-md" role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()}>
         <div className="row-between">
           <h2 className="section-title">
             <Download size={18} style={{ color: 'var(--accent-green)' }} /> Export &amp; Backup
@@ -665,6 +665,8 @@ export const ConfirmDialog: React.FC<{
   <div className="sheet-backdrop" onClick={onCancel}>
     <div
       className="sheet-panel stack-md"
+      role="dialog"
+      aria-modal="true"
       style={{ maxWidth: 420 }}
       onClick={(e) => e.stopPropagation()}
     >

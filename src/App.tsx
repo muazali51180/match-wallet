@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bell,
   CalendarDays,
@@ -25,7 +25,6 @@ import {
   TransferModal,
 } from './components/ActionModals';
 import { PitchBrandIcon } from './components/CricketGraphics';
-import { FinanceTab } from './components/FinanceTab';
 import {
   ActivityLogsModal,
   ConfirmDialog,
@@ -33,12 +32,25 @@ import {
   GlobalSearchModal,
   NotificationsModal,
 } from './components/GlobalOverlays';
-import { MatchesTab, NewMatchModal } from './components/MatchesTab';
 import { DashboardSkeleton } from './components/ModernIllustrations';
 import { OverviewTab } from './components/OverviewTab';
-import { PlayersTab } from './components/PlayersTab';
 import { PreTeamGuide } from './components/PreTeamGuide';
-import { TeamTab } from './components/TeamTab';
+
+const MatchesTab = lazy(() =>
+  import('./components/MatchesTab').then((m) => ({ default: m.MatchesTab }))
+);
+const NewMatchModal = lazy(() =>
+  import('./components/MatchesTab').then((m) => ({ default: m.NewMatchModal }))
+);
+const PlayersTab = lazy(() =>
+  import('./components/PlayersTab').then((m) => ({ default: m.PlayersTab }))
+);
+const FinanceTab = lazy(() =>
+  import('./components/FinanceTab').then((m) => ({ default: m.FinanceTab }))
+);
+const TeamTab = lazy(() =>
+  import('./components/TeamTab').then((m) => ({ default: m.TeamTab }))
+);
 import {
   AVATAR_COLORS,
   createFreshTeamState,
@@ -67,6 +79,7 @@ import {
   computeHolderSummaries,
   formatCurrency,
   generateWhatsAppSummary,
+  reconcilePaymentChunks,
 } from './utils/calculations';
 import { hashAdminPin, verifyLocalPinWithRateLimit } from './utils/pinCrypto';
 import {
@@ -75,7 +88,10 @@ import {
   createTeamInSupabase,
   deleteTeamChatMessageInSupabase,
   editTeamChatMessageInSupabase,
+  fetchMyChatLastSeen,
   getCurrentAuthUser,
+  isSupabaseConfigured,
+  markTeamChatSeenInSupabase,
   mergeUniqueChatMessages,
   pullTeamFromSupabase,
   pushTeamToSupabase,
@@ -167,6 +183,7 @@ export function App() {
   const [cloudStatus, setCloudStatus] = useState<
     'connecting' | 'connected' | 'error'
   >(() => (isShowcaseMode ? 'connected' : 'connecting'));
+  const [pushRetryNonce, setPushRetryNonce] = useState(0);
   const lastRemoteStampRef = useRef<string>('');
   const hasInitialCloudPullRef = useRef<boolean>(false);
   const dirtyLocalRef = useRef<boolean>(false);
@@ -405,6 +422,9 @@ export function App() {
       });
       if (!isShowcaseMode && state.teamCode && nextSeen !== prevSeen) {
         saveChatSeen(state.teamCode, chatUserKey, nextSeen);
+        if (authUser?.id && nextSeen.lastSeenAt) {
+          void markTeamChatSeenInSupabase(state.teamCode, nextSeen.lastSeenAt);
+        }
       }
       setChatNotifState(null);
     },
@@ -445,17 +465,56 @@ export function App() {
     return () => clearTimeout(t);
   }, [toast]);
 
-  // Global Keyboard Search Shortcut (Ctrl/Cmd + K)
+  // Global Keyboard Shortcuts (Ctrl/Cmd + K for Search, Escape to close topmost modal)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setShowSearchModal((prev) => !prev);
+        return;
+      }
+      if (e.key === 'Escape') {
+        if (confirmState) {
+          setConfirmState(null);
+        } else if (showPinModal) {
+          pendingPinActionRef.current = null;
+          setShowPinModal(false);
+        } else if (showSearchModal) {
+          setShowSearchModal(false);
+        } else if (showNotificationsModal) {
+          setShowNotificationsModal(false);
+        } else if (showLogsModal) {
+          setShowLogsModal(false);
+        } else if (showExportModal) {
+          setShowExportModal(false);
+        } else if (showNewMatchModal) {
+          setShowNewMatchModal(false);
+        } else if (showNewExpenseModal) {
+          setShowNewExpenseModal(false);
+        } else if (showTransferModal) {
+          setShowTransferModal(false);
+        } else if (addMoneyHolderId) {
+          setAddMoneyHolderId(null);
+        } else if (settlePlayerId) {
+          setSettlePlayerId(null);
+        }
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  }, [
+    confirmState,
+    showPinModal,
+    showSearchModal,
+    showNotificationsModal,
+    showLogsModal,
+    showExportModal,
+    showNewMatchModal,
+    showNewExpenseModal,
+    showTransferModal,
+    addMoneyHolderId,
+    settlePlayerId,
+  ]);
 
   useEffect(() => {
     if (isShowcaseMode) return;
@@ -871,6 +930,18 @@ export function App() {
     pushAppAlert,
   ]);
 
+  // Auto-retry unsaved local changes if a cloud push failed while offline/transiently
+  useEffect(() => {
+    if (isShowcaseMode || cloudStatus !== 'error') return;
+    if (session.mode !== 'active' || state.activeUserRole === 'viewer') return;
+    const retryTimer = setInterval(() => {
+      if (dirtyLocalRef.current && hasInitialCloudPullRef.current) {
+        setPushRetryNonce((n) => n + 1);
+      }
+    }, 8000);
+    return () => clearInterval(retryTimer);
+  }, [isShowcaseMode, cloudStatus, session.mode, state.activeUserRole]);
+
   // Silent Background Debounced Push to Supabase (Admin & Free-Hand Editors Only)
   useEffect(() => {
     if (isShowcaseMode) return;
@@ -898,10 +969,13 @@ export function App() {
           lastRemoteStampRef.current = res.remoteState.updatedAt;
           setState((prev) => ({
             ...res.remoteState!,
-            chatMessages: mergeUniqueChatMessages(
-              prev.chatMessages ?? [],
-              res.remoteState!.chatMessages ?? []
-            ),
+            chatMessages: res.remoteState!.chatMessages
+              ? mergeAuthoritativeChat(
+                  prev.chatMessages ?? [],
+                  res.remoteState!.chatMessages,
+                  inFlightChatIdsRef.current
+                )
+              : prev.chatMessages ?? [],
             themeMode: prev.themeMode,
             liteMotion: prev.liteMotion,
             activeUserRole: prev.activeUserRole,
@@ -915,7 +989,7 @@ export function App() {
     }, 350);
 
     return () => clearTimeout(timer);
-  }, [state, isShowcaseMode, session.mode]);
+  }, [state, isShowcaseMode, session.mode, pushRetryNonce]);
 
   const myMemberRecord = state.teamMembers.find(
     (m) =>
@@ -1388,37 +1462,32 @@ export function App() {
                   ? Math.max(0, Math.round(customFeeAmount))
                   : entry.feeAmount;
               const isPaid = safeAmount >= nextFee;
-              let nextPayments: { amount: number; holderId: string; date: string }[] = [];
-              if (safeAmount > 0) {
-                const prevPayments =
-                  entry.payments && entry.payments.length > 0
-                    ? entry.payments
-                    : entry.paidAmount > 0 && entry.paidToHolderId
-                    ? [
-                        {
-                          amount: entry.paidAmount,
-                          holderId: entry.paidToHolderId,
-                          date: entry.paidAt || today,
-                        },
-                      ]
-                    : [];
-                if (safeAmount > entry.paidAmount && prevPayments.length > 0) {
-                  const delta = safeAmount - entry.paidAmount;
-                  nextPayments = [
-                    ...prevPayments,
-                    { amount: delta, holderId, date: today },
-                  ];
-                } else {
-                  nextPayments = [{ amount: safeAmount, holderId, date: today }];
-                }
-              }
+              const prevPayments =
+                entry.payments && entry.payments.length > 0
+                  ? entry.payments
+                  : entry.paidAmount > 0 && entry.paidToHolderId
+                  ? [
+                      {
+                        amount: entry.paidAmount,
+                        holderId: entry.paidToHolderId,
+                        date: entry.paidAt || today,
+                      },
+                    ]
+                  : [];
+              const nextPayments = reconcilePaymentChunks(
+                prevPayments,
+                safeAmount,
+                holderId,
+                today
+              );
+              const lastChunk = nextPayments[nextPayments.length - 1];
               return {
                 ...entry,
                 feeAmount: nextFee,
                 paidAmount: safeAmount,
                 status: isPaid ? 'paid' : safeAmount > 0 ? 'partial' : 'unpaid',
-                paidToHolderId: safeAmount > 0 ? holderId : undefined,
-                paidAt: safeAmount > 0 ? today : undefined,
+                paidToHolderId: lastChunk?.holderId,
+                paidAt: lastChunk?.date,
                 payments: nextPayments,
               };
             }),
@@ -1939,15 +2008,39 @@ export function App() {
   );
   const unreadChatCount = unreadChatMessages.length;
 
-  // Persist advanced seen watermark to localStorage while viewing Chat (external system sync only)
+  // Hydrate multi-device chat_last_seen_at from Supabase once per team/user
+  useEffect(() => {
+    if (isShowcaseMode || !state.teamCode || !authUser?.id || !chatScopeKey) return;
+    let cancelled = false;
+    void fetchMyChatLastSeen(state.teamCode, authUser.id).then((remoteSeenAt) => {
+      if (cancelled || !remoteSeenAt) return;
+      const prevSeen = chatSeenRef.current;
+      if (prevSeen.lastSeenAt && remoteSeenAt <= prevSeen.lastSeenAt) return;
+      const merged: ChatSeenState = {
+        lastSeenAt: remoteSeenAt,
+        seenIds: prevSeen.seenIds,
+      };
+      chatSeenRef.current = merged;
+      setChatSeenByScope((prev) => ({ ...prev, [chatScopeKey]: merged }));
+      saveChatSeen(state.teamCode, chatUserKey, merged);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isShowcaseMode, state.teamCode, authUser?.id, chatScopeKey, chatUserKey]);
+
+  // Persist advanced seen watermark to localStorage + Supabase while viewing Chat
   useEffect(() => {
     if (!isChatCurrentlyVisible || isShowcaseMode || !state.teamCode) return;
     const nextSeen = advanceChatSeen(chatSeenRef.current, state.chatMessages ?? []);
     if (nextSeen !== chatSeenRef.current) {
       chatSeenRef.current = nextSeen;
       saveChatSeen(state.teamCode, chatUserKey, nextSeen);
+      if (authUser?.id && nextSeen.lastSeenAt) {
+        void markTeamChatSeenInSupabase(state.teamCode, nextSeen.lastSeenAt);
+      }
     }
-  }, [isChatCurrentlyVisible, isShowcaseMode, state.teamCode, chatUserKey, state.chatMessages]);
+  }, [isChatCurrentlyVisible, isShowcaseMode, state.teamCode, chatUserKey, authUser?.id, state.chatMessages]);
 
   // WhatsApp-style single grouped chat notification derived from live unread messages
   const latestUnreadChat =
@@ -2067,11 +2160,46 @@ export function App() {
       return;
     }
     hasInitialCloudPullRef.current = true;
+    setCloudStatus('connected');
+
+    const nowMs = Date.now();
+    for (const [uid, lock] of recentDecisionLocksRef.current.entries()) {
+      if (lock.expiresAt <= nowMs) {
+        recentDecisionLocksRef.current.delete(uid);
+      }
+    }
+
+    const remoteMembers = (res.state.teamMembers || []).map((m) => {
+      const lock = m.userId ? recentDecisionLocksRef.current.get(m.userId) : undefined;
+      return lock ? { ...m, status: lock.status, role: lock.role } : m;
+    });
+
+    // Never wipe unsaved local mutations during a background requests refresh
+    if (
+      dirtyLocalRef.current &&
+      (!lastRemoteStampRef.current ||
+        !res.state.updatedAt ||
+        res.state.updatedAt <= lastRemoteStampRef.current)
+    ) {
+      setState((prev) => ({
+        ...prev,
+        teamMembers: prev.teamMembers,
+        chatMessages: res.state!.chatMessages
+          ? mergeAuthoritativeChat(
+              prev.chatMessages ?? [],
+              res.state!.chatMessages,
+              inFlightChatIdsRef.current
+            )
+          : prev.chatMessages ?? [],
+      }));
+      return;
+    }
+
     dirtyLocalRef.current = false;
     lastRemoteStampRef.current = res.state.updatedAt;
-    setCloudStatus('connected');
     setState((prev) => ({
       ...res.state!,
+      teamMembers: remoteMembers,
       chatMessages: res.state!.chatMessages
         ? mergeAuthoritativeChat(
             prev.chatMessages ?? [],
@@ -2251,6 +2379,7 @@ export function App() {
 
       {/* Main Content */}
       <main className="app-container">
+        <Suspense fallback={<DashboardSkeleton />}>
         {!isTeamActive && tab !== 'team' ? (
           <PreTeamGuide
             tab={tab}
@@ -2623,7 +2752,7 @@ export function App() {
             state={state}
             sessionMode={isShowcaseMode ? 'active' : session.mode}
             authUser={authUser}
-            supabaseConfigured={true}
+            supabaseConfigured={isSupabaseConfigured}
             pendingMeta={
               session.mode === 'pending' || session.mode === 'rejected'
                 ? {
@@ -3008,6 +3137,7 @@ export function App() {
             onNotify={notify}
           />
         )}
+        </Suspense>
       </main>
 
       {/* Bottom Tab Bar (Mobile-App Style on All Devices) */}
@@ -3057,11 +3187,13 @@ export function App() {
 
       {/* Modals */}
       {showNewMatchModal && (
-        <NewMatchModal
-          state={state}
-          onClose={() => setShowNewMatchModal(false)}
-          onCreateMatch={handleCreateMatch}
-        />
+        <Suspense fallback={null}>
+          <NewMatchModal
+            state={state}
+            onClose={() => setShowNewMatchModal(false)}
+            onCreateMatch={handleCreateMatch}
+          />
+        </Suspense>
       )}
 
       {showNewExpenseModal && (
@@ -3092,10 +3224,7 @@ export function App() {
       {showPinModal && hasAdminPin && (
         <PinUnlockModal
           onVerifyPin={async (enteredPin) => {
-            if (state.ownerPinHash) {
-              return verifyLocalPinWithRateLimit(enteredPin, state.ownerPinHash);
-            }
-            if (!isShowcaseMode && state.teamCode) {
+            if (!isShowcaseMode && state.teamCode && authUser) {
               const res = await verifyAdminPinInSupabase({
                 teamCode: state.teamCode,
                 pin: enteredPin,
@@ -3103,7 +3232,17 @@ export function App() {
                 adminName: state.activeUserName,
                 authUser,
               });
-              return { ok: res.ok, error: res.error };
+              if (res.ok) return { ok: true };
+              // Fall back to local hash only if server RPC is unavailable/unmigrated
+              const msg = (res.error || '').toLowerCase();
+              const serverUnavailable =
+                msg.includes('migration') || msg.includes('failed to fetch') || msg.includes('network');
+              if (!serverUnavailable || !state.ownerPinHash) {
+                return { ok: false, error: res.error };
+              }
+            }
+            if (state.ownerPinHash) {
+              return verifyLocalPinWithRateLimit(enteredPin, state.ownerPinHash);
             }
             return { ok: false, error: 'PIN verify nahi ho saka.' };
           }}

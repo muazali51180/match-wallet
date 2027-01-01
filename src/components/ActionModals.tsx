@@ -52,10 +52,10 @@ export const NewExpenseModal: React.FC<{
 
   return (
     <div className="sheet-backdrop" onClick={onClose}>
-      <div className="sheet-panel stack-md" onClick={(e) => e.stopPropagation()}>
+      <div className="sheet-panel stack-md" role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()}>
         <div className="row-between">
           <h2 style={{ fontSize: 18, fontWeight: 800 }}>Add Kharcha</h2>
-          <button type="button" className="btn btn-icon" onClick={onClose}>
+          <button type="button" className="btn btn-icon" aria-label="Close" onClick={onClose}>
             <X size={18} />
           </button>
         </div>
@@ -245,7 +245,7 @@ export const TransferModal: React.FC<{
 
   return (
     <div className="sheet-backdrop" onClick={onClose}>
-      <div className="sheet-panel stack-md" onClick={(e) => e.stopPropagation()}>
+      <div className="sheet-panel stack-md" role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()}>
         <div className="row-between">
           <div>
             <h2 style={{ fontSize: 18, fontWeight: 800 }}>Move Paisa</h2>
@@ -253,7 +253,7 @@ export const TransferModal: React.FC<{
               Ek wallet/bande se doosre mein cash shift karein
             </p>
           </div>
-          <button type="button" className="btn btn-icon" onClick={onClose}>
+          <button type="button" className="btn btn-icon" aria-label="Close" onClick={onClose}>
             <X size={18} />
           </button>
         </div>
@@ -393,10 +393,10 @@ export const AddMoneyModal: React.FC<{
 
   return (
     <div className="sheet-backdrop" onClick={onClose}>
-      <div className="sheet-panel stack-md" onClick={(e) => e.stopPropagation()}>
+      <div className="sheet-panel stack-md" role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()}>
         <div className="row-between">
           <h2 style={{ fontSize: 18, fontWeight: 800 }}>Add Money</h2>
-          <button type="button" className="btn btn-icon" onClick={onClose}>
+          <button type="button" className="btn btn-icon" aria-label="Close" onClick={onClose}>
             <X size={18} />
           </button>
         </div>
@@ -501,13 +501,13 @@ export const PinUnlockModal: React.FC<{
 
   return (
     <div className="sheet-backdrop" onClick={onClose}>
-      <div className="sheet-panel stack-md" onClick={(e) => e.stopPropagation()}>
+      <div className="sheet-panel stack-md" role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()}>
         <div className="row-between">
           <h2 style={{ fontSize: 18, fontWeight: 800 }}>
             <Lock size={17} style={{ verticalAlign: 'text-bottom', marginRight: 6 }} />
             Enter Admin PIN
           </h2>
-          <button type="button" className="btn btn-icon" onClick={onClose}>
+          <button type="button" className="btn btn-icon" aria-label="Close" onClick={onClose}>
             <X size={18} />
           </button>
         </div>
@@ -590,7 +590,7 @@ export const SettlePlayerModal: React.FC<{
 
   return (
     <div className="sheet-backdrop" onClick={onClose}>
-      <div className="sheet-panel stack-md" onClick={(e) => e.stopPropagation()}>
+      <div className="sheet-panel stack-md" role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()}>
         <div className="row-between">
           <div>
             <h2 style={{ fontSize: 18, fontWeight: 800 }}>{summary.player.name}</h2>
@@ -598,7 +598,7 @@ export const SettlePlayerModal: React.FC<{
               Due: {formatCurrency(summary.pendingAmount, state.currency)}
             </p>
           </div>
-          <button type="button" className="btn btn-icon" onClick={onClose}>
+          <button type="button" className="btn btn-icon" aria-label="Close" onClick={onClose}>
             <X size={18} />
           </button>
         </div>

@@ -58,6 +58,7 @@ alter table public.match_wallet_members
   add column if not exists user_id uuid references auth.users(id) on delete cascade,
   add column if not exists permissions jsonb not null default '{"collectFees":false,"addExpenses":false,"managePlayers":false,"approveExpenses":false}'::jsonb,
   add column if not exists linked_player_id text,
+  add column if not exists chat_last_seen_at timestamptz,
   add column if not exists created_at timestamptz not null default now(),
   add column if not exists updated_at timestamptz not null default now();
 
@@ -369,6 +370,55 @@ $$;
 
 grant execute on function public.report_team_chat_message(text, text) to authenticated;
 
+-- Monotonic multi-device chat seen watermark for the authenticated member only
+create or replace function public.mark_team_chat_seen(
+  p_team_code text,
+  p_seen_at timestamptz
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_uid uuid := (select auth.uid());
+  v_code text := upper(trim(coalesce(p_team_code, '')));
+  v_next timestamptz;
+begin
+  if v_uid is null or not public.mw_is_approved_member(v_code) then
+    return jsonb_build_object('ok', false, 'error', 'Not authorized.');
+  end if;
+
+  update public.match_wallet_members
+     set chat_last_seen_at = greatest(coalesce(chat_last_seen_at, p_seen_at), p_seen_at),
+         updated_at = now()
+   where team_code = v_code
+     and user_id = v_uid
+  returning chat_last_seen_at into v_next;
+
+  if not found then
+    return jsonb_build_object('ok', false, 'error', 'Member not found.');
+  end if;
+
+  return jsonb_build_object('ok', true, 'chat_last_seen_at', v_next);
+end;
+$$;
+
+grant execute on function public.mark_team_chat_seen(text, timestamptz) to authenticated;
+
+-- 2b. Per-User Admin PIN Attempt Tracker (Prevents global Admin lockout DoS — RPC-only!)
+create table if not exists public.match_wallet_pin_attempts (
+  team_code text not null references public.match_wallet_teams(team_code) on delete cascade,
+  user_id uuid not null references auth.users(id) on delete cascade,
+  failed_attempts int not null default 0,
+  locked_until timestamptz,
+  updated_at timestamptz not null default now(),
+  primary key (team_code, user_id)
+);
+
+alter table public.match_wallet_pin_attempts enable row level security;
+revoke all on table public.match_wallet_pin_attempts from anon, authenticated, public;
+
 -- 7. Trigger: Prevent Non-Admin Editors from Tampering with Admin Columns or Active Role
 create or replace function public.mw_guard_team_updates()
 returns trigger
@@ -378,17 +428,38 @@ set search_path = public
 as $$
 begin
   -- Strip any client-injected activeUserRole and plaintext ownerPin from shared JSON
-  new.payload := (coalesce(new.payload, '{}'::jsonb) - 'activeUserRole' - 'ownerPin' - 'ownerPinHash');
+  new.payload := (coalesce(new.payload, '{}'::jsonb) - 'activeUserRole' - 'ownerPin' - 'ownerPinHash' - 'chatMessages');
 
   if tg_op = 'UPDATE' then
-    if old.admin_user_id is distinct from new.admin_user_id and old.admin_user_id is not null then
-      if not public.mw_is_admin(old.team_code) then
-        raise exception 'Only Admin can transfer team ownership';
-      end if;
+    if old.team_code is distinct from new.team_code then
+      raise exception 'Cannot change team_code';
+    end if;
+
+    if old.admin_user_id is distinct from new.admin_user_id and not public.mw_is_admin(old.team_code) then
+      raise exception 'Only Admin can transfer team ownership';
     end if;
 
     if old.join_locked is distinct from new.join_locked and not public.mw_is_admin(old.team_code) then
       raise exception 'Only Admin can lock or open join requests';
+    end if;
+
+    -- Preserve admin-controlled metadata inside shared payload when updated by non-admin editors
+    if not public.mw_is_admin(old.team_code) then
+      if coalesce(old.payload, '{}'::jsonb) ? 'teamMembers' then
+        new.payload := jsonb_set(new.payload, '{teamMembers}', old.payload->'teamMembers', true);
+      end if;
+      if coalesce(old.payload, '{}'::jsonb) ? 'requireExpenseApproval' then
+        new.payload := jsonb_set(new.payload, '{requireExpenseApproval}', old.payload->'requireExpenseApproval', true);
+      end if;
+      if coalesce(old.payload, '{}'::jsonb) ? 'autoAddApprovedToSquad' then
+        new.payload := jsonb_set(new.payload, '{autoAddApprovedToSquad}', old.payload->'autoAddApprovedToSquad', true);
+      end if;
+      if coalesce(old.payload, '{}'::jsonb) ? 'adminUserId' then
+        new.payload := jsonb_set(new.payload, '{adminUserId}', old.payload->'adminUserId', true);
+      end if;
+      if coalesce(old.payload, '{}'::jsonb) ? 'hasAdminPin' then
+        new.payload := jsonb_set(new.payload, '{hasAdminPin}', old.payload->'hasAdminPin', true);
+      end if;
     end if;
   end if;
 
@@ -553,6 +624,13 @@ begin
     );
   end if;
 
+  if found and v_existing.status = 'rejected' then
+    return jsonb_build_object(
+      'ok', false,
+      'error', 'Admin ne aapki request reject ki hui hai. Dobara access ke liye Admin se rabta karein.'
+    );
+  end if;
+
   if v_team.join_locked then
     return jsonb_build_object('ok', false, 'error', 'Admin ne nayi join requests lock ki hui hain.');
   end if;
@@ -601,6 +679,7 @@ begin
 
   if v_pin is null then
     delete from public.match_wallet_team_secrets where team_code = v_code;
+    delete from public.match_wallet_pin_attempts where team_code = v_code;
     update public.match_wallet_teams
        set payload = coalesce(payload, '{}'::jsonb) || jsonb_build_object('hasAdminPin', false),
            updated_at = now()
@@ -612,6 +691,7 @@ begin
   values (v_code, extensions.crypt(v_pin, extensions.gen_salt('bf')), 0, null, now())
   on conflict (team_code)
   do update set pin_hash = excluded.pin_hash, failed_attempts = 0, locked_until = null, updated_at = now();
+  delete from public.match_wallet_pin_attempts where team_code = v_code;
 
   update public.match_wallet_teams
      set payload = coalesce(payload, '{}'::jsonb) || jsonb_build_object('hasAdminPin', true),
@@ -622,7 +702,7 @@ begin
 end;
 $$;
 
--- Rate-Limited Hashed Admin PIN Verification (Max 5 wrong tries -> 15 min lock)
+-- Rate-Limited Hashed Admin PIN Verification (Per-user lock + FOR UPDATE race guard)
 create or replace function public.verify_team_admin_pin(
   p_team_code text,
   p_pin text,
@@ -638,6 +718,7 @@ declare
   v_code text := upper(trim(coalesce(p_team_code, '')));
   v_pin text := trim(coalesce(p_pin, ''));
   v_secret record;
+  v_attempt record;
   v_team record;
   v_clean_name text;
 begin
@@ -662,33 +743,49 @@ begin
     return jsonb_build_object('ok', false, 'error', 'Is team par koi Admin PIN set nahi.');
   end if;
 
-  if v_secret.locked_until is not null and v_secret.locked_until > now() then
+  -- Serialize concurrent attempts per (team_code, user_id) so parallel calls cannot bypass rate limit
+  insert into public.match_wallet_pin_attempts (team_code, user_id, failed_attempts, locked_until, updated_at)
+  values (v_code, v_uid, 0, null, now())
+  on conflict (team_code, user_id) do nothing;
+
+  select * into v_attempt
+    from public.match_wallet_pin_attempts
+   where team_code = v_code and user_id = v_uid
+     for update;
+
+  if v_attempt.locked_until is not null and v_attempt.locked_until > now() then
     return jsonb_build_object(
       'ok', false,
       'error', 'Zyada ghalat PIN attempts — 15 minute baad try karein.',
-      'locked_until', v_secret.locked_until
+      'locked_until', v_attempt.locked_until
     );
   end if;
 
   if extensions.crypt(v_pin, v_secret.pin_hash) <> v_secret.pin_hash then
-    update public.match_wallet_team_secrets
-       set failed_attempts = failed_attempts + 1,
-           locked_until = case when failed_attempts + 1 >= 5 then now() + interval '15 minutes' else null end,
+    update public.match_wallet_pin_attempts
+       set failed_attempts = case when locked_until is not null and locked_until <= now() then 1 else failed_attempts + 1 end,
+           locked_until = case
+             when (case when locked_until is not null and locked_until <= now() then 1 else failed_attempts + 1 end) >= 5
+             then now() + interval '15 minutes'
+             else null
+           end,
            updated_at = now()
-     where team_code = v_code;
+     where team_code = v_code and user_id = v_uid
+     returning failed_attempts into v_attempt.failed_attempts;
+
     return jsonb_build_object(
       'ok', false,
-      'error', case when v_secret.failed_attempts + 1 >= 5
-        then '5 ghalat attempts — 15 minute ke liye PIN lock ho gaya.'
-        else 'Ghalat Admin PIN (' || (4 - v_secret.failed_attempts) || ' tries baqi).'
+      'error', case when v_attempt.failed_attempts >= 5
+        then '5 ghalat attempts — 15 minute ke liye aapke account par PIN lock ho gaya.'
+        else 'Ghalat Admin PIN (' || (5 - v_attempt.failed_attempts) || ' tries baqi).'
       end
     );
   end if;
 
   -- Reset failed attempts on success
-  update public.match_wallet_team_secrets
+  update public.match_wallet_pin_attempts
      set failed_attempts = 0, locked_until = null, updated_at = now()
-   where team_code = v_code;
+   where team_code = v_code and user_id = v_uid;
 
   v_clean_name := coalesce(nullif(trim(p_admin_name), ''), v_team.admin_name, 'Admin');
 

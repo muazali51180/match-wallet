@@ -7,10 +7,14 @@ import {
   EXPENSE_CATEGORY_META,
   formatCurrency,
   formatShortDate,
-} from './calculations';
+} from './calculations.ts';
 
-function escapeCsv(val: string | number): string {
-  const s = String(val ?? '');
+export function escapeCsv(val: string | number): string {
+  let s = String(val ?? '');
+  // Neutralize spreadsheet formula injection (Excel / Google Sheets)
+  if (typeof val === 'string' && /^[=+\-@\t\r]/.test(s)) {
+    s = `'${s}`;
+  }
   if (/[",\n\r]/.test(s)) {
     return `"${s.replace(/"/g, '""')}"`;
   }

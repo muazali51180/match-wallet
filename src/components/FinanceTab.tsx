@@ -534,10 +534,10 @@ const EditExpenseModal: React.FC<{
 
   return (
     <div className="sheet-backdrop" onClick={onClose}>
-      <div className="sheet-panel stack-md" onClick={(e) => e.stopPropagation()}>
+      <div className="sheet-panel stack-md" role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()}>
         <div className="row-between">
           <h2 style={{ fontSize: 18, fontWeight: 800 }}>Edit Kharcha</h2>
-          <button type="button" className="btn btn-icon" onClick={onClose}>
+          <button type="button" className="btn btn-icon" aria-label="Close" onClick={onClose}>
             <X size={18} />
           </button>
         </div>
@@ -681,10 +681,10 @@ const AddHolderModal: React.FC<{
 
   return (
     <div className="sheet-backdrop" onClick={onClose}>
-      <div className="sheet-panel stack-md" onClick={(e) => e.stopPropagation()}>
+      <div className="sheet-panel stack-md" role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()}>
         <div className="row-between">
           <h2 style={{ fontSize: 18, fontWeight: 800 }}>Add Wallet / Banda</h2>
-          <button type="button" className="btn btn-icon" onClick={onClose}>
+          <button type="button" className="btn btn-icon" aria-label="Close" onClick={onClose}>
             <X size={18} />
           </button>
         </div>

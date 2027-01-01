@@ -10,10 +10,14 @@ const RES_DIR = path.join(ANDROID_MAIN, 'res');
 const BUILD_DIR = path.join(ROOT, 'android', 'build');
 const KEYSTORE_DIR = path.join(ROOT, 'android', 'keystore');
 
-const JDK_BIN = fs.existsSync('C:\\AndroidDev\\jdk17\\bin\\javac.exe')
-  ? 'C:\\AndroidDev\\jdk17\\bin'
-  : 'C:\\Program Files\\Microsoft\\jdk-17.0.21.102-hotspot\\bin';
-const SDK_DIR = 'C:\\AndroidDev\\android-sdk';
+const JDK_BIN =
+  process.env.JAVA_HOME && fs.existsSync(path.join(process.env.JAVA_HOME, 'bin', 'javac.exe'))
+    ? path.join(process.env.JAVA_HOME, 'bin')
+    : fs.existsSync('C:\\AndroidDev\\jdk17\\bin\\javac.exe')
+    ? 'C:\\AndroidDev\\jdk17\\bin'
+    : 'C:\\Program Files\\Microsoft\\jdk-17.0.21.102-hotspot\\bin';
+const SDK_DIR =
+  process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT || 'C:\\AndroidDev\\android-sdk';
 const BUILD_TOOLS = path.join(SDK_DIR, 'build-tools', '34.0.0');
 const ANDROID_JAR = path.join(SDK_DIR, 'platforms', 'android-34', 'android.jar');
 
@@ -200,7 +204,7 @@ for (const [folder, px] of densities) {
   fs.writeFileSync(path.join(dir, 'ic_launcher.png'), renderMatchWalletIconPng(px));
 }
 
-console.log('4/6 Compiling Android resources (aapt2) and Java sources (javac + d8 --min-api 9)...');
+console.log('4/6 Compiling Android resources (aapt2) and Java sources (javac + d8 --min-api 21)...');
 fs.rmSync(BUILD_DIR, { recursive: true, force: true });
 const resZip = path.join(BUILD_DIR, 'resources.zip');
 const genJavaDir = path.join(BUILD_DIR, 'gen');
@@ -227,7 +231,7 @@ execFileSync(
     '--java',
     genJavaDir,
     '--min-sdk-version',
-    '9',
+    '21',
     '--target-sdk-version',
     '34',
     '-o',
@@ -270,7 +274,7 @@ const classesJar = path.join(BUILD_DIR, 'classes.jar');
 execFileSync(JAR, ['cf', classesJar, '-C', classesDir, '.'], { stdio: 'inherit' });
 
 execSync(
-  `"${D8}" --release --min-api 9 --lib "${ANDROID_JAR}" --output "${dexDir}" "${classesJar}"`,
+  `"${D8}" --release --min-api 21 --lib "${ANDROID_JAR}" --output "${dexDir}" "${classesJar}"`,
   {
     stdio: 'inherit',
     env: { ...process.env, JAVA_HOME: path.dirname(JDK_BIN) },
@@ -309,7 +313,12 @@ execFileSync(ZIPALIGN, ['-p', '-f', '4', unalignedApk, alignedApk], {
 console.log('6/6 Signing APK with v1 (2010 JAR) + v2 + v3 signatures...');
 fs.mkdirSync(KEYSTORE_DIR, { recursive: true });
 const keystorePath = path.join(KEYSTORE_DIR, 'matchwallet-release.jks');
-const ksPass = 'matchwallet2026';
+const ksPass = process.env.MW_KEYSTORE_PASSWORD || 'matchwallet2026';
+if (!process.env.MW_KEYSTORE_PASSWORD) {
+  console.warn(
+    'WARN: MW_KEYSTORE_PASSWORD not set — using local default keystore password. Set MW_KEYSTORE_PASSWORD for production builds.'
+  );
+}
 
 if (!fs.existsSync(keystorePath)) {
   execFileSync(
@@ -339,7 +348,7 @@ if (!fs.existsSync(keystorePath)) {
 }
 
 execSync(
-  `"${APKSIGNER}" sign --ks "${keystorePath}" --ks-key-alias matchwallet --ks-pass pass:${ksPass} --key-pass pass:${ksPass} --min-sdk-version 9 --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true --out "${finalApk}" "${alignedApk}"`,
+  `"${APKSIGNER}" sign --ks "${keystorePath}" --ks-key-alias matchwallet --ks-pass pass:${ksPass} --key-pass pass:${ksPass} --min-sdk-version 21 --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true --out "${finalApk}" "${alignedApk}"`,
   {
     stdio: 'inherit',
     env: { ...process.env, JAVA_HOME: path.dirname(JDK_BIN) },

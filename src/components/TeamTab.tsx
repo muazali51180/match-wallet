@@ -342,7 +342,7 @@ export const TeamTab: React.FC<TeamTabProps> = ({
       setAuthNotice('OTP ka 5 minute time khatam ho gaya — Resend OTP dabayein.');
       return;
     }
-    const cleanToken = otpCode.trim();
+    const cleanToken = otpCode.replace(/\s+/g, '');
     if (cleanToken.length < 6) {
       setAuthNotice('Email par aaya 6-digit OTP code enter karein.');
       return;
@@ -500,7 +500,7 @@ export const TeamTab: React.FC<TeamTabProps> = ({
                 <div className="wave-field-bar">
                   <input
                     className="wave-input"
-                    style={{ paddingLeft: 42, paddingRight: 42 }}
+                    style={{ paddingRight: 42 }}
                     type={showPassword ? 'text' : 'password'}
                     placeholder="Password (e.g. Match123)"
                     aria-label="Password"
@@ -710,13 +710,13 @@ export const TeamTab: React.FC<TeamTabProps> = ({
                         inputMode="numeric"
                         maxLength={6}
                         aria-label={`OTP digit ${idx + 1}`}
-                        value={otpCode[idx] || ''}
+                        value={otpCode[idx] === ' ' ? '' : otpCode[idx] || ''}
                         onChange={(e) => {
                           const digits = e.target.value.replace(/\D/g, '');
                           if (!digits) {
-                            const next =
-                              otpCode.slice(0, idx) + otpCode.slice(idx + 1);
-                            setOtpCode(next);
+                            const chars = otpCode.padEnd(6, ' ').split('');
+                            chars[idx] = ' ';
+                            setOtpCode(chars.join('').replace(/\s+$/, ''));
                             return;
                           }
                           if (digits.length > 1) {
@@ -728,14 +728,17 @@ export const TeamTab: React.FC<TeamTabProps> = ({
                           }
                           const chars = otpCode.padEnd(6, ' ').split('');
                           chars[idx] = digits[0];
-                          const next = chars.join('').replace(/\s+/g, '').slice(0, 6);
-                          setOtpCode(next);
+                          setOtpCode(chars.join('').replace(/\s+$/, ''));
                           if (idx < 5) {
                             otpInputRefs.current[idx + 1]?.focus();
                           }
                         }}
                         onKeyDown={(e) => {
-                          if (e.key === 'Backspace' && !otpCode[idx] && idx > 0) {
+                          if (
+                            e.key === 'Backspace' &&
+                            (!otpCode[idx] || otpCode[idx] === ' ') &&
+                            idx > 0
+                          ) {
                             otpInputRefs.current[idx - 1]?.focus();
                           }
                         }}
@@ -757,7 +760,7 @@ export const TeamTab: React.FC<TeamTabProps> = ({
                       type="submit"
                       className="wave-cta-pill"
                       style={{ width: '100%' }}
-                      disabled={authBusy || otpSecondsLeft <= 0 || otpCode.trim().length < 6}
+                      disabled={authBusy || otpSecondsLeft <= 0 || otpCode.replace(/\s+/g, '').length < 6}
                     >
                       {authBusy ? 'Verifying...' : 'Verify OTP & Continue'}
                     </button>
@@ -827,7 +830,7 @@ export const TeamTab: React.FC<TeamTabProps> = ({
                 <div className="wave-field-bar">
                   <input
                     className="wave-input"
-                    style={{ paddingLeft: 42, paddingRight: 42 }}
+                    style={{ paddingRight: 42 }}
                     type={showPassword ? 'text' : 'password'}
                     placeholder="Password"
                     aria-label="Password"
